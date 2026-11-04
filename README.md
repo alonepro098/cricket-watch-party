@@ -185,13 +185,27 @@ Open [http://localhost:3000](http://localhost:3000) in your browser.
 
 ## 🚢 Production Deployment
 
-To build and run in production:
+### ▲ Vercel Deployment (Recommended for Web Frontend)
+
+1. Push this repository to your GitHub account (or import `alonepro098/cricket-watch-party` in Vercel).
+2. In the Vercel Dashboard, click **Add New Project** → **Import** your repository.
+3. In **Environment Variables**, add:
+   - `DATABASE_URL`: Your PostgreSQL connection string (from [Neon](https://neon.tech), [Supabase](https://supabase.com), or [Vercel Postgres](https://vercel.com/docs/storage/vercel-postgres)).
+   - `JWT_SECRET`: A secure random secret string (e.g. `cricket_secure_jwt_token_2025`).
+   - `ADMIN_DEFAULT_EMAIL`: `admin@cricketparty.local`
+   - `ADMIN_DEFAULT_PASSWORD`: Your chosen admin password.
+   - `CRICKET_MATCH_API_KEY`: *(Optional)* Your cricket sports provider API key.
+   - `NEXT_PUBLIC_SOCKET_URL`: *(Optional)* If deploying the WebSocket server separately on a persistent platform like Railway/Render.
+4. Click **Deploy**. Vercel will automatically run `npm install` (which executes `postinstall: prisma generate`) and `next build` smoothly!
+
+### 🐳 Full Server / Docker Deployment
+To run the integrated HTTP + Socket.IO server:
 ```bash
 npm run build
 npm run start
 ```
 
-### Docker Deployment
+### Dockerfile
 ```dockerfile
 FROM node:20-alpine AS runner
 WORKDIR /app

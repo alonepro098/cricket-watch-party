@@ -4,13 +4,16 @@ let socket: Socket | null = null;
 
 export const getSocket = (): Socket => {
   if (!socket) {
-    socket = io({
+    const socketUrl = process.env.NEXT_PUBLIC_SOCKET_URL || (typeof window !== "undefined" ? window.location.origin : "");
+
+    socket = io(socketUrl, {
       autoConnect: false,
       reconnection: true,
-      reconnectionAttempts: 10,
+      reconnectionAttempts: 8,
       reconnectionDelay: 1000,
+      transports: ["websocket", "polling"],
+      timeout: 10000,
     });
   }
   return socket;
 };
-
