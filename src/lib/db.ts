@@ -1,0 +1,310 @@
+import { prisma } from "./prisma";
+import bcrypt from "bcryptjs";
+
+// In-memory fallback dataset in case PostgreSQL server is not started locally
+const memoryData = {
+  users: [
+    {
+      id: "admin-seed-id",
+      email: "admin@cricketparty.local",
+      name: "Cricket Admin",
+      passwordHash: bcrypt.hashSync("admin_cricket_secure_2025!", 10),
+      role: "ADMIN" as const,
+      isBanned: false,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    },
+  ],
+  rooms: [
+    {
+      id: "room-ind-aus-demo",
+      title: "India vs Australia - Border-Gavaskar Trophy Watch Party",
+      teams: "India vs Australia",
+      inviteCode: "IND-AUS-2025",
+      isLocked: false,
+      passwordHash: null as string | null,
+      streamUrl: "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4",
+      streamType: "MP4",
+      allowVoice: true,
+      allowCamera: true,
+      hostId: "admin-seed-id",
+      matchTime: new Date(Date.now() + 1000 * 60 * 30),
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    },
+    {
+      id: "room-csk-mi-demo",
+      title: "CSK vs MI - IPL Mega Watch Room",
+      teams: "CSK vs MI",
+      inviteCode: "IPL-CSK-MI",
+      isLocked: false,
+      passwordHash: null as string | null,
+      streamUrl: "https://www.youtube.com/embed/jfKfPfyJRdk?autoplay=1&mute=1",
+      streamType: "YOUTUBE",
+      allowVoice: true,
+      allowCamera: true,
+      hostId: "admin-seed-id",
+      matchTime: new Date(Date.now() + 1000 * 60 * 180),
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    },
+  ],
+  messages: [] as Array<{
+    id: string;
+    roomId: string;
+    userId?: string | null;
+    senderName: string;
+    content: string;
+    createdAt: Date;
+  }>,
+  settings: new Map<string, string>([["CRICKET_API_KEY", "cwp_live_sports_api_key_v1_demo"]]),
+};
+
+let dbMode: "postgres" | "memory" = "postgres";
+
+export const db = {
+  async checkConnection(): Promise<boolean> {
+    try {
+      await prisma.$queryRaw`SELECT 1`;
+      dbMode = "postgres";
+      return true;
+    } catch {
+      dbMode = "memory";
+      return false;
+    }
+  },
+
+  user: {
+    async findUnique({ where }: { where: { email?: string; id?: string } }) {
+      try {
+        if (dbMode === "postgres") {
+          return await prisma.user.findUnique({ where: where as any });
+        }
+      } catch {
+        dbMode = "memory";
+      }
+      return (
+        memoryData.users.find(
+          (u) => (where.email && u.email?.toLowerCase() === where.email.toLowerCase()) || (where.id && u.id === where.id)
+        ) || null
+      );
+    },
+
+    async create({ data }: { data: any }) {
+      try {
+        if (dbMode === "postgres") {
+          return await prisma.user.create({ data });
+        }
+      } catch {
+        dbMode = "memory";
+      }
+      const newUser = {
+        id: "usr_" + Math.random().toString(36).substring(2, 9),
+        email: data.email || null,
+        name: data.name,
+        passwordHash: data.passwordHash || null,
+        role: data.role || "VIEWER",
+        isBanned: false,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      };
+      memoryData.users.push(newUser);
+      return newUser;
+    },
+
+    async findMany() {
+      try {
+        if (dbMode === "postgres") {
+          return await prisma.user.findMany({ orderBy: { createdAt: "desc" } });
+        }
+      } catch {
+        dbMode = "memory";
+      }
+      return [...memoryData.users].sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
+    },
+
+    async update({ where, data }: { where: { id: string }; data: any }) {
+      try {
+        if (dbMode === "postgres") {
+          return await prisma.user.update({ where, data });
+        }
+      } catch {
+        dbMode = "memory";
+      }
+      const user = memoryData.users.find((u) => u.id === where.id);
+      if (user) {
+        Object.assign(user, data, { updatedAt: new Date() });
+        return user;
+      }
+      throw new Error("User not found");
+    },
+  },
+
+  room: {
+    async findUnique({ where }: { where: { inviteCode?: string; id?: string } }) {
+      try {
+        if (dbMode === "postgres") {
+          return await prisma.room.findUnique({
+            where: where as any,
+            include: { host: { select: { id: true, name: true, email: true } } },
+          });
+        }
+      } catch {
+        dbMode = "memory";
+      }
+      const r = memoryData.rooms.find(
+        (room) => (where.inviteCode && room.inviteCode.toUpperCase() === where.inviteCode.toUpperCase()) || (where.id && room.id === where.id)
+      );
+      if (!r) return null;
+      const host = memoryData.users.find((u) => u.id === r.hostId);
+      return { ...r, host: host ? { id: host.id, name: host.name, email: host.email } : null };
+    },
+
+    async findMany() {
+      try {
+        if (dbMode === "postgres") {
+          return await prisma.room.findMany({
+            orderBy: { createdAt: "desc" },
+            include: { host: { select: { id: true, name: true } } },
+          });
+        }
+      } catch {
+        dbMode = "memory";
+      }
+      return memoryData.rooms.map((r) => {
+        const host = memoryData.users.find((u) => u.id === r.hostId);
+        return { ...r, host: host ? { id: host.id, name: host.name } : null };
+      });
+    },
+
+    async create({ data }: { data: any }) {
+      try {
+        if (dbMode === "postgres") {
+          return await prisma.room.create({ data });
+        }
+      } catch {
+        dbMode = "memory";
+      }
+      const newRoom = {
+        id: "room_" + Math.random().toString(36).substring(2, 9),
+        title: data.title,
+        teams: data.teams,
+        matchTime: data.matchTime ? new Date(data.matchTime) : new Date(),
+        inviteCode: data.inviteCode,
+        isLocked: !!data.isLocked,
+        passwordHash: data.passwordHash || null,
+        streamUrl: data.streamUrl || null,
+        streamType: data.streamType || "EMBED",
+        allowVoice: data.allowVoice !== false,
+        allowCamera: data.allowCamera !== false,
+        hostId: data.hostId || null,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      };
+      memoryData.rooms.unshift(newRoom);
+      return newRoom;
+    },
+
+    async update({ where, data }: { where: { id: string }; data: any }) {
+      try {
+        if (dbMode === "postgres") {
+          return await prisma.room.update({ where, data });
+        }
+      } catch {
+        dbMode = "memory";
+      }
+      const room = memoryData.rooms.find((r) => r.id === where.id);
+      if (room) {
+        Object.assign(room, data, { updatedAt: new Date() });
+        return room;
+      }
+      throw new Error("Room not found");
+    },
+
+    async delete({ where }: { where: { id: string } }) {
+      try {
+        if (dbMode === "postgres") {
+          return await prisma.room.delete({ where });
+        }
+      } catch {
+        dbMode = "memory";
+      }
+      const idx = memoryData.rooms.findIndex((r) => r.id === where.id);
+      if (idx !== -1) {
+        const deleted = memoryData.rooms.splice(idx, 1);
+        return deleted[0];
+      }
+      throw new Error("Room not found");
+    },
+  },
+
+  message: {
+    async findMany({ where, take = 50 }: { where: { roomId: string }; take?: number }) {
+      try {
+        if (dbMode === "postgres") {
+          return await prisma.message.findMany({
+            where,
+            orderBy: { createdAt: "asc" },
+            take,
+          });
+        }
+      } catch {
+        dbMode = "memory";
+      }
+      return memoryData.messages
+        .filter((m) => m.roomId === where.roomId)
+        .slice(-take);
+    },
+
+    async create({ data }: { data: any }) {
+      try {
+        if (dbMode === "postgres") {
+          return await prisma.message.create({ data });
+        }
+      } catch {
+        dbMode = "memory";
+      }
+      const msg = {
+        id: "msg_" + Math.random().toString(36).substring(2, 9),
+        roomId: data.roomId,
+        userId: data.userId || null,
+        senderName: data.senderName,
+        content: data.content,
+        createdAt: new Date(),
+      };
+      memoryData.messages.push(msg);
+      return msg;
+    },
+  },
+
+  setting: {
+    async get(key: string): Promise<string | null> {
+      try {
+        if (dbMode === "postgres") {
+          const s = await prisma.systemSetting.findUnique({ where: { key } });
+          return s ? s.value : null;
+        }
+      } catch {
+        dbMode = "memory";
+      }
+      return memoryData.settings.get(key) ?? null;
+    },
+
+    async set(key: string, value: string): Promise<void> {
+      try {
+        if (dbMode === "postgres") {
+          await prisma.systemSetting.upsert({
+            where: { key },
+            update: { value },
+            create: { key, value },
+          });
+          return;
+        }
+      } catch {
+        dbMode = "memory";
+      }
+      memoryData.settings.set(key, value);
+    },
+  },
+};
+

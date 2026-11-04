@@ -1,0 +1,83 @@
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+enum Role {
+  ADMIN
+  HOST
+  VIEWER
+}
+
+model User {
+  id           String        @id @default(uuid())
+  email        String?       @unique
+  name         String
+  passwordHash String?
+  role         Role          @default(VIEWER)
+  isBanned     Boolean       @default(false)
+  createdAt    DateTime      @default(now())
+  updatedAt    DateTime      @updatedAt
+
+  hostedRooms  Room[]        @relation("HostRooms")
+  messages     Message[]
+  memberships  RoomMember[]
+}
+
+model Room {
+  id           String        @id @default(uuid())
+  title        String
+  teams        String        // e.g. "IND vs AUS"
+  matchTime    DateTime      @default(now())
+  inviteCode   String        @unique
+  isLocked     Boolean       @default(false)
+  passwordHash String?
+  streamUrl    String?       // Video stream URL, embed link, or m3u8
+  streamType   String        @default("EMBED") // EMBED, HLS, MP4, YOUTUBE
+  allowVoice   Boolean       @default(true)
+  allowCamera  Boolean       @default(true)
+  hostId       String?
+  host         User?         @relation("HostRooms", fields: [hostId], references: [id], onDelete: SetNull)
+  createdAt    DateTime      @default(now())
+  updatedAt    DateTime      @updatedAt
+
+  messages     Message[]
+  members      RoomMember[]
+}
+
+model Message {
+  id         String    @id @default(uuid())
+  roomId     String
+  room       Room      @relation(fields: [roomId], references: [id], onDelete: Cascade)
+  userId     String?
+  user       User?     @relation(fields: [userId], references: [id], onDelete: SetNull)
+  senderName String
+  content    String
+  createdAt  DateTime  @default(now())
+}
+
+model RoomMember {
+  id        String    @id @default(uuid())
+  roomId    String
+  room      Room      @relation(fields: [roomId], references: [id], onDelete: Cascade)
+  userId    String?
+  user      User?     @relation(fields: [userId], references: [id], onDelete: SetNull)
+  guestId   String?
+  name      String
+  role      Role      @default(VIEWER)
+  joinedAt  DateTime  @default(now())
+
+  @@unique([roomId, userId], name: "roomId_userId")
+  @@unique([roomId, guestId], name: "roomId_guestId")
+}
+
+model SystemSetting {
+  key       String   @id
+  value     String
+  updatedAt DateTime @updatedAt
+}
+

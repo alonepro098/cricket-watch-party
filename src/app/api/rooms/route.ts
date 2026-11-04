@@ -1,0 +1,98 @@
+import { NextRequest, NextResponse } from "next/server";
+import { db } from "@/lib/db";
+import { getUserFromRequest, hashPassword } from "@/lib/auth";
+
+export async function GET() {
+  try {
+    const rooms = await db.room.findMany();
+    const sanitized = rooms.map((r: any) => ({
+      id: r.id,
+      title: r.title,
+      teams: r.teams,
+      matchTime: r.matchTime,
+      inviteCode: r.inviteCode,
+      isLocked: r.isLocked,
+      hasPassword: !!r.passwordHash,
+      streamUrl: r.streamUrl,
+      streamType: r.streamType,
+      allowVoice: r.allowVoice,
+      allowCamera: r.allowCamera,
+      hostId: r.hostId,
+      host: r.host,
+      createdAt: r.createdAt,
+    }));
+    return NextResponse.json({ rooms: sanitized });
+  } catch (error) {
+    return NextResponse.json({ error: "Failed to fetch rooms" }, { status: 500 });
+  }
+}
+
+export async function POST(req: NextRequest) {
+  try {
+    const userPayload = getUserFromRequest(req);
+    const body = await req.json();
+    const { title, teams, matchTime, password, streamUrl, streamType, customCode } = body;
+
+    if (!title || !teams) {
+      return NextResponse.json({ error: "Title and teams are required" }, { status: 400 });
+    }
+
+    // Generate readable invite code or clean custom code
+    let inviteCode = (customCode || "").toUpperCase().replace(/[^A-Z0-9-]/g, "").slice(0, 16);
+    if (!inviteCode) {
+      const codeSuffix = Math.random().toString(36).substring(2, 6).toUpperCase();
+      const teamSlug = teams.split(/\s+vs\.?\s+/i)[0]?.slice(0, 3).toUpperCase() || "MATCH";
+      inviteCode = `${teamSlug}-${codeSuffix}`;
+    }
+
+    // Check code collision
+    const existing = await db.room.findUnique({ where: { inviteCode } });
+    if (existing) {
+      inviteCode = `${inviteCode}-${Math.floor(100 + Math.random() * 900)}`;
+    }
+
+    let passwordHash: string | null = null;
+    if (password && password.trim()) {
+      passwordHash = await hashPassword(password.trim());
+    }
+
+    const hostId = userPayload?.userId && !userPayload.isGuest ? userPayload.userId : null;
+
+    const room = await db.room.create({
+      data: {
+        title: title.trim(),
+        teams: teams.trim(),
+        matchTime: matchTime ? new Date(matchTime) : new Date(),
+        inviteCode,
+        isLocked: false,
+        passwordHash,
+        streamUrl: streamUrl?.trim() || null,
+        streamType: streamType || "EMBED",
+        allowVoice: true,
+        allowCamera: true,
+        hostId,
+      },
+    });
+
+    return NextResponse.json({
+      success: true,
+      room: {
+        id: room.id,
+        title: room.title,
+        teams: room.teams,
+        matchTime: room.matchTime,
+        inviteCode: room.inviteCode,
+        isLocked: room.isLocked,
+        hasPassword: !!passwordHash,
+        streamUrl: room.streamUrl,
+        streamType: room.streamType,
+        allowVoice: room.allowVoice,
+        allowCamera: room.allowCamera,
+      },
+    });
+  } catch (error) {
+    console.error("Create room error:", error);
+    return NextResponse.json({ error: "Failed to create watch party room" }, { status: 500 });
+  }
+}
+

@@ -1,0 +1,738 @@
+"use client";
+
+import { useEffect, useState, useRef, useCallback } from "react";
+import { useParams, useRouter } from "next/navigation";
+import { Socket } from "socket.io-client";
+import { getSocket } from "@/lib/socket-client";
+import { useWebRTC } from "@/lib/useWebRTC";
+import { VideoPlayer } from "@/components/VideoPlayer";
+import { ChatPanel } from "@/components/ChatPanel";
+import { ParticipantGrid } from "@/components/ParticipantGrid";
+import { FloatingReactions } from "@/components/FloatingReactions";
+import { HostControlsModal } from "@/components/HostControlsModal";
+import { RoomData, ChatMessage, FloatingReaction } from "@/lib/types";
+import {
+  Mic,
+  MicOff,
+  Video,
+  VideoOff,
+  Radio,
+  Settings,
+  Share2,
+  Copy,
+  Check,
+  DoorOpen,
+  Lock,
+  Unlock,
+  AlertCircle,
+  MessageSquare,
+  Users,
+  Wifi,
+  WifiOff,
+  X,
+  Volume2,
+} from "lucide-react";
+
+export default function RoomPage() {
+  const params = useParams();
+  const router = useRouter();
+  const roomCode = ((params?.code as string) || "").toUpperCase();
+
+  // Room state
+  const [room, setRoom] = useState<RoomData | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [roomError, setRoomError] = useState<string | null>(null);
+
+  // Auth / User state
+  const [currentUser, setCurrentUser] = useState<{ id: string; name: string; role: string; isGuest?: boolean } | null>(
+    null
+  );
+  const [guestPromptOpen, setGuestPromptOpen] = useState(false);
+  const [guestNickname, setGuestNickname] = useState("");
+  const [passwordRequired, setPasswordRequired] = useState(false);
+  const [roomPasswordInput, setRoomPasswordInput] = useState("");
+  const [passwordError, setPasswordError] = useState("");
+
+  // Real-time Socket & Session state
+  const [socket, setSocket] = useState<Socket | null>(null);
+  const [isConnected, setIsConnected] = useState(false);
+  const [viewerCount, setViewerCount] = useState(1);
+  const [participants, setParticipants] = useState<
+    Array<{ socketId: string; name: string; isHost: boolean; hasAudio: boolean; hasVideo: boolean }>
+  >([]);
+  const [isHost, setIsHost] = useState(false);
+
+  // Chat & Reactions
+  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [typingUsers, setTypingUsers] = useState<string[]>([]);
+  const [floatingReactions, setFloatingReactions] = useState<FloatingReaction[]>([]);
+
+  // Modals & Panels
+  const [isHostModalOpen, setIsHostModalOpen] = useState(false);
+  const [isCopied, setIsCopied] = useState(false);
+  const [mobileChatOpen, setMobileChatOpen] = useState(false);
+
+  // WebRTC hook
+  const {
+    localStream,
+    remoteStreams,
+    isVoiceActive,
+    isMicMuted,
+    isCameraActive,
+    pushToTalkEnabled,
+    isPushToTalkPressed,
+    mediaPermissionError,
+    joinVoiceChannel,
+    toggleMic,
+    toggleCamera,
+    leaveMedia,
+    setPushToTalkEnabled,
+    clearPermissionError,
+  } = useWebRTC(socket, room?.id || "", room?.allowCamera ?? true);
+
+  // 1. Initial Room & User Fetch
+  useEffect(() => {
+    async function loadData() {
+      try {
+        // Fetch current user session
+        const authRes = await fetch("/api/auth/me");
+        const authData = await authRes.json();
+        let user = authData.authenticated ? authData.user : null;
+
+        // Fetch room info
+        const roomRes = await fetch(`/api/rooms/${roomCode}`);
+        const roomData = await roomRes.json();
+
+        if (!roomRes.ok) {
+          setRoomError(roomData.error || "Room not found or has expired.");
+          setLoading(false);
+          return;
+        }
+
+        // Check if room is password protected and user hasn't unlocked
+        if (roomData.room.hasPassword && !roomData.isHost) {
+          setPasswordRequired(true);
+        }
+
+        setRoom(roomData.room);
+        setIsHost(roomData.isHost);
+        if (roomData.messages) setMessages(roomData.messages);
+
+        if (!user) {
+          // Open guest prompt
+          setGuestPromptOpen(true);
+        } else {
+          setCurrentUser(user);
+        }
+      } catch (err) {
+        setRoomError("Unable to connect to the cricket room server.");
+      } finally {
+        setLoading(false);
+      }
+    }
+
+    if (roomCode) {
+      loadData();
+    }
+  }, [roomCode]);
+
+  // 2. Initialize Socket connection once user & room are ready
+  useEffect(() => {
+    if (!room || !currentUser || passwordRequired) return;
+
+    const s = getSocket();
+    setSocket(s);
+
+    if (!s.connected) {
+      s.connect();
+    }
+
+    s.on("connect", () => {
+      setIsConnected(true);
+      // Join room channel
+      s.emit("room:join", {
+        roomId: room.id,
+        userId: currentUser.id,
+        name: currentUser.name,
+        isHost: isHost || currentUser.role === "ADMIN",
+      });
+    });
+
+    s.on("disconnect", () => {
+      setIsConnected(false);
+    });
+
+    // Presence update
+    s.on("presence:update", (data: { viewerCount: number; participants: any[] }) => {
+      setViewerCount(data.viewerCount);
+      setParticipants(data.participants);
+    });
+
+    // Chat message
+    s.on("chat:message", (msg: ChatMessage) => {
+      setMessages((prev) => [...prev, msg]);
+    });
+
+    // Typing
+    s.on("chat:typing", (data: { socketId: string; name: string; isTyping: boolean }) => {
+      setTypingUsers((prev) => {
+        if (data.isTyping) {
+          return prev.includes(data.name) ? prev : [...prev, data.name];
+        } else {
+          return prev.filter((n) => n !== data.name);
+        }
+      });
+    });
+
+    // Floating Reaction
+    s.on("reaction:receive", (rx: FloatingReaction) => {
+      setFloatingReactions((prev) => [...prev, rx]);
+      setTimeout(() => {
+        setFloatingReactions((prev) => prev.filter((r) => r.id !== rx.id));
+      }, 3000);
+    });
+
+    // Room Stream change
+    s.on("room:stream_change", (data: { streamUrl: string; streamType: string }) => {
+      setRoom((prev) => (prev ? { ...prev, streamUrl: data.streamUrl, streamType: data.streamType } : prev));
+    });
+
+    // Room lock status
+    s.on("room:status_change", (data: { isLocked: boolean }) => {
+      setRoom((prev) => (prev ? { ...prev, isLocked: data.isLocked } : prev));
+    });
+
+    // Camera permission
+    s.on("room:camera_permission_change", (data: { allowCamera: boolean }) => {
+      setRoom((prev) => (prev ? { ...prev, allowCamera: data.allowCamera } : prev));
+      if (!data.allowCamera && isCameraActive) {
+        toggleCamera();
+      }
+    });
+
+    // Host Kicked
+    s.on("host:kicked", (data: { message: string }) => {
+      alert(data.message || "You have been removed from the room.");
+      router.push("/");
+    });
+
+    // Host transfer
+    s.on("host:transferred", (data: { newHostSocketId: string; newHostName: string }) => {
+      if (s.id === data.newHostSocketId) {
+        setIsHost(true);
+      }
+    });
+
+    return () => {
+      s.off("connect");
+      s.off("disconnect");
+      s.off("presence:update");
+      s.off("chat:message");
+      s.off("chat:typing");
+      s.off("reaction:receive");
+      s.off("room:stream_change");
+      s.off("room:status_change");
+      s.off("room:camera_permission_change");
+      s.off("host:kicked");
+      s.off("host:transferred");
+    };
+  }, [room, currentUser, passwordRequired, isHost, isCameraActive, toggleCamera, router]);
+
+  // Handle Guest Nickname Submission
+  const handleGuestSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!guestNickname.trim()) return;
+
+    try {
+      const res = await fetch("/api/auth/guest", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: guestNickname.trim() }),
+      });
+      const data = await res.json();
+      if (res.ok) {
+        setCurrentUser(data.user);
+        setGuestPromptOpen(false);
+      }
+    } catch {
+      alert("Failed to join as guest");
+    }
+  };
+
+  // Handle Room Password Unlock
+  const handlePasswordSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setPasswordError("");
+    try {
+      const res = await fetch(`/api/rooms/${roomCode}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ password: roomPasswordInput }),
+      });
+      const data = await res.json();
+      if (res.ok && data.verified) {
+        setPasswordRequired(false);
+      } else {
+        setPasswordError(data.error || "Incorrect password");
+      }
+    } catch {
+      setPasswordError("Password check failed");
+    }
+  };
+
+  // Actions
+  const handleSendMessage = (content: string) => {
+    if (!socket || !room || !currentUser) return;
+    socket.emit("chat:send", {
+      roomId: room.id,
+      content,
+      senderName: currentUser.name,
+      userId: currentUser.id,
+    });
+  };
+
+  const handleSendReaction = (emoji: string) => {
+    if (!socket || !room || !currentUser) return;
+    socket.emit("reaction:send", {
+      roomId: room.id,
+      emoji,
+      senderName: currentUser.name,
+    });
+  };
+
+  const handleTyping = (isTyping: boolean) => {
+    if (!socket || !room || !currentUser) return;
+    socket.emit("chat:typing", {
+      roomId: room.id,
+      name: currentUser.name,
+      isTyping,
+    });
+  };
+
+  const copyInviteLink = () => {
+    if (typeof window === "undefined") return;
+    navigator.clipboard.writeText(window.location.href);
+    setIsCopied(true);
+    setTimeout(() => setIsCopied(false), 2000);
+  };
+
+  // Host Action handlers
+  const handleLockToggle = (lock: boolean) => {
+    if (!socket || !room) return;
+    socket.emit("host:action", { action: "lock_room", roomId: room.id, value: lock });
+  };
+
+  const handleCameraPermissionToggle = (allow: boolean) => {
+    if (!socket || !room) return;
+    socket.emit("host:action", { action: "toggle_camera_permission", roomId: room.id, value: allow });
+  };
+
+  const handleMuteAll = () => {
+    if (!socket || !room) return;
+    socket.emit("host:action", { action: "mute_all", roomId: room.id });
+  };
+
+  const handleKickUser = (targetSocketId: string) => {
+    if (!socket || !room) return;
+    socket.emit("host:action", { action: "kick_user", roomId: room.id, targetSocketId });
+  };
+
+  const handleTransferHost = (targetSocketId: string) => {
+    if (!socket || !room) return;
+    socket.emit("host:action", { action: "transfer_host", roomId: room.id, targetSocketId });
+  };
+
+  const handleChangeStream = (streamUrl: string, streamType: string) => {
+    if (!socket || !room) return;
+    socket.emit("host:action", {
+      action: "change_stream",
+      roomId: room.id,
+      value: { streamUrl, streamType },
+    });
+  };
+
+  // Loading State
+  if (loading) {
+    return (
+      <div className="flex-1 flex flex-col items-center justify-center p-6 text-center">
+        <div className="relative flex h-16 w-16 items-center justify-center rounded-2xl bg-emerald-950 border border-emerald-800 shadow-xl mb-4">
+          <span className="text-3xl animate-bounce">🏏</span>
+        </div>
+        <h2 className="text-lg font-bold text-white mb-1">Entering Cricket Stadium...</h2>
+        <p className="text-xs text-gray-400">Syncing live match stream and voice room</p>
+      </div>
+    );
+  }
+
+  // Error State: Room not found or locked
+  if (roomError || !room) {
+    return (
+      <div className="flex-1 flex flex-col items-center justify-center p-6 text-center max-w-md mx-auto">
+        <div className="flex h-16 w-16 items-center justify-center rounded-2xl bg-red-950/60 border border-red-800 text-3xl mb-4 shadow-xl">
+          ⚠️
+        </div>
+        <h2 className="text-xl font-bold text-white mb-2">Watch Party Unavailable</h2>
+        <p className="text-xs text-gray-400 mb-6 leading-relaxed">
+          {roomError || "This match room does not exist, has already concluded, or the invite link has expired."}
+        </p>
+        <button
+          onClick={() => router.push("/")}
+          className="inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-emerald-600 to-green-600 px-5 py-2.5 text-xs font-bold text-white shadow-lg hover:from-emerald-500 hover:to-green-500 transition-all"
+        >
+          <DoorOpen className="h-4 w-4" />
+          <span>Return to Watch Parties</span>
+        </button>
+      </div>
+    );
+  }
+
+  // Password Wall
+  if (passwordRequired) {
+    return (
+      <div className="flex-1 flex items-center justify-center p-4">
+        <div className="w-full max-w-md rounded-2xl bg-[#0f172a] border border-gray-800 p-6 sm:p-8 shadow-2xl text-center">
+          <div className="inline-flex h-12 w-12 items-center justify-center rounded-2xl bg-amber-500/10 border border-amber-500/20 text-amber-400 mb-4">
+            <Lock className="h-6 w-6" />
+          </div>
+          <h2 className="text-xl font-bold text-white mb-1">Private Watch Party</h2>
+          <p className="text-xs text-gray-400 mb-5">
+            This match room is password protected by the host. Please enter the room password to join.
+          </p>
+
+          {passwordError && (
+            <div className="mb-4 rounded-xl bg-red-950/60 border border-red-800 p-2.5 text-xs text-red-200">
+              {passwordError}
+            </div>
+          )}
+
+          <form onSubmit={handlePasswordSubmit} className="space-y-4">
+            <input
+              type="password"
+              required
+              placeholder="Enter Room Password"
+              value={roomPasswordInput}
+              onChange={(e) => setRoomPasswordInput(e.target.value)}
+              className="w-full rounded-xl bg-gray-950 border border-gray-700 px-4 py-3 text-xs text-white placeholder-gray-500 focus:outline-none focus:border-emerald-500 text-center tracking-wider"
+            />
+            <button
+              type="submit"
+              className="w-full rounded-xl bg-emerald-600 hover:bg-emerald-500 py-3 text-xs font-bold text-white shadow transition-colors"
+            >
+              Enter Match Room
+            </button>
+          </form>
+        </div>
+      </div>
+    );
+  }
+
+  // Room Locked Wall
+  if (room.isLocked && !isHost) {
+    return (
+      <div className="flex-1 flex flex-col items-center justify-center p-6 text-center max-w-md mx-auto">
+        <div className="flex h-16 w-16 items-center justify-center rounded-2xl bg-amber-950/40 border border-amber-800 text-3xl mb-4">
+          🔒
+        </div>
+        <h2 className="text-xl font-bold text-white mb-2">Room is Currently Locked</h2>
+        <p className="text-xs text-gray-400 mb-6 leading-relaxed">
+          The host has temporarily locked this match room. New viewers cannot join until the room is unlocked.
+        </p>
+        <button
+          onClick={() => router.push("/")}
+          className="rounded-xl bg-gray-800 hover:bg-gray-700 px-4 py-2 text-xs font-semibold text-gray-200 transition-colors"
+        >
+          Go Back Home
+        </button>
+      </div>
+    );
+  }
+
+  return (
+    <div className="flex-1 flex flex-col h-[calc(100vh-4rem)] overflow-hidden">
+      {/* Top Match Bar */}
+      <div className="flex items-center justify-between px-3 sm:px-6 py-2.5 bg-[#0d131f] border-b border-gray-800">
+        <div className="flex items-center gap-2 sm:gap-3">
+          <div className="flex items-center gap-1.5 rounded-full bg-emerald-950 border border-emerald-700/50 px-2.5 py-0.5 text-[11px] font-bold text-emerald-300">
+            <Radio className="h-3 w-3 text-emerald-400 animate-pulse" />
+            <span className="hidden sm:inline">LIVE WATCH PARTY</span>
+            <span className="sm:hidden">LIVE</span>
+          </div>
+
+          <h1 className="text-xs sm:text-sm font-bold text-white truncate max-w-[140px] sm:max-w-md">
+            {room.title}
+          </h1>
+
+          <span className="hidden sm:inline-block rounded bg-gray-900 border border-gray-800 px-2 py-0.5 text-[10px] font-mono text-gray-400">
+            {room.inviteCode}
+          </span>
+        </div>
+
+        {/* Action Controls & Host Badge */}
+        <div className="flex items-center gap-2">
+          {/* Connection Indicator */}
+          <div
+            className={`flex items-center gap-1 text-[11px] px-2 py-1 rounded-lg border ${
+              isConnected
+                ? "border-emerald-800/40 bg-emerald-950/30 text-emerald-400"
+                : "border-red-800/40 bg-red-950/30 text-red-400"
+            }`}
+            title={isConnected ? "Real-time socket synced" : "Reconnecting..."}
+          >
+            {isConnected ? <Wifi className="h-3 w-3" /> : <WifiOff className="h-3 w-3 animate-pulse" />}
+            <span className="hidden md:inline">{isConnected ? "Connected" : "Reconnecting"}</span>
+          </div>
+
+          {/* Share / Copy invite link */}
+          <button
+            onClick={copyInviteLink}
+            className="flex items-center gap-1.5 rounded-lg bg-gray-900 border border-gray-800 hover:border-gray-700 px-2.5 py-1.5 text-xs font-medium text-gray-200 transition-colors"
+            title="Copy watch party invite link"
+          >
+            {isCopied ? <Check className="h-3.5 w-3.5 text-emerald-400" /> : <Copy className="h-3.5 w-3.5 text-gray-400" />}
+            <span className="hidden sm:inline">{isCopied ? "Link Copied!" : "Invite Friends"}</span>
+          </button>
+
+          {/* Host Controls Trigger */}
+          {isHost && (
+            <button
+              onClick={() => setIsHostModalOpen(true)}
+              className="flex items-center gap-1.5 rounded-lg bg-amber-500/10 border border-amber-500/30 hover:bg-amber-500/20 px-2.5 py-1.5 text-xs font-semibold text-amber-300 transition-colors"
+            >
+              <Settings className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">Host Controls</span>
+            </button>
+          )}
+
+          {/* Mobile Chat Drawer Toggle */}
+          <button
+            onClick={() => setMobileChatOpen(!mobileChatOpen)}
+            className="flex lg:hidden items-center gap-1.5 rounded-lg bg-emerald-600/90 hover:bg-emerald-500 px-2.5 py-1.5 text-xs font-bold text-white transition-colors"
+          >
+            <MessageSquare className="h-3.5 w-3.5" />
+            <span>Chat ({messages.length})</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Permission Error Banner if WebRTC permission was denied */}
+      {mediaPermissionError && (
+        <div className="flex items-center justify-between px-4 py-2 bg-amber-950/80 border-b border-amber-800/80 text-xs text-amber-200">
+          <div className="flex items-center gap-2">
+            <AlertCircle className="h-4 w-4 text-amber-400 flex-shrink-0" />
+            <span>{mediaPermissionError}</span>
+          </div>
+          <button
+            onClick={clearPermissionError}
+            className="text-amber-400 hover:text-white text-xs font-bold px-2 py-0.5 rounded"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
+
+      {/* Main Workspace (Video + Voice + Chat) */}
+      <div className="flex-1 flex overflow-hidden p-2 sm:p-3 gap-3 relative">
+        {/* Floating Reactions Overlay */}
+        <FloatingReactions reactions={floatingReactions} />
+
+        {/* Main Left Stage (Video Stream + WebRTC Participant Grid + Controls) */}
+        <div className="flex-1 flex flex-col h-full overflow-hidden">
+          {/* Main Video Stream Player */}
+          <div className="flex-1 min-h-0 relative">
+            <VideoPlayer
+              streamUrl={room.streamUrl}
+              streamType={room.streamType}
+              title={room.title}
+              teams={room.teams}
+              viewerCount={viewerCount}
+            />
+          </div>
+
+          {/* Participant Audio / Video Grid */}
+          <div className="flex-shrink-0 mt-2 bg-[#0c111c] border border-gray-800/80 rounded-xl px-2 py-1">
+            <ParticipantGrid
+              participants={participants}
+              remoteStreams={remoteStreams}
+              localStream={localStream}
+              localSocketId={socket?.id}
+              currentUserName={currentUser?.name || "Viewer"}
+              isLocalHost={isHost}
+              isLocalVoiceActive={isVoiceActive}
+              isLocalMicMuted={isMicMuted}
+              isLocalCameraActive={isCameraActive}
+            />
+          </div>
+
+          {/* Voice & Camera Action Toolbar */}
+          <div className="flex-shrink-0 mt-2 flex items-center justify-between p-2.5 bg-[#0f172a] border border-gray-800 rounded-xl text-xs">
+            <div className="flex items-center gap-2">
+              {/* Join / Leave Voice Channel */}
+              {!isVoiceActive ? (
+                <button
+                  onClick={joinVoiceChannel}
+                  className="flex items-center gap-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 px-3 py-1.5 font-bold text-white shadow transition-colors"
+                >
+                  <Mic className="h-3.5 w-3.5" />
+                  <span>Join Voice</span>
+                </button>
+              ) : (
+                <div className="flex items-center gap-1.5">
+                  <button
+                    onClick={toggleMic}
+                    className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 font-semibold transition-colors ${
+                      isMicMuted
+                        ? "bg-red-950 border border-red-800 text-red-300 hover:bg-red-900"
+                        : "bg-emerald-950 border border-emerald-700 text-emerald-300 hover:bg-emerald-900"
+                    }`}
+                  >
+                    {isMicMuted ? <MicOff className="h-3.5 w-3.5 text-red-400" /> : <Mic className="h-3.5 w-3.5 text-emerald-400" />}
+                    <span>{isMicMuted ? "Unmute Mic" : "Mute Mic"}</span>
+                  </button>
+
+                  <button
+                    onClick={leaveMedia}
+                    className="flex items-center gap-1 rounded-lg bg-gray-800 hover:bg-gray-700 px-2.5 py-1.5 text-gray-300 transition-colors"
+                    title="Leave voice channel"
+                  >
+                    <span>Leave Voice</span>
+                  </button>
+                </div>
+              )}
+
+              {/* Push-to-Talk Toggle */}
+              {isVoiceActive && (
+                <label className="hidden sm:flex items-center gap-1.5 ml-2 text-[11px] text-gray-400 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={pushToTalkEnabled}
+                    onChange={(e) => setPushToTalkEnabled(e.target.checked)}
+                    className="rounded bg-gray-900 border-gray-700 text-emerald-500 focus:ring-0"
+                  />
+                  <span>Push-to-Talk (Hold Space)</span>
+                </label>
+              )}
+            </div>
+
+            {/* Optional Camera Toggle */}
+            <div className="flex items-center gap-2">
+              <button
+                onClick={toggleCamera}
+                disabled={!room.allowCamera}
+                title={!room.allowCamera ? "Host has disabled camera" : "Toggle camera on/off (optional)"}
+                className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 font-semibold transition-colors disabled:opacity-40 disabled:cursor-not-allowed ${
+                  isCameraActive
+                    ? "bg-emerald-600 text-white"
+                    : "bg-gray-800 hover:bg-gray-700 text-gray-300"
+                }`}
+              >
+                {isCameraActive ? <Video className="h-3.5 w-3.5" /> : <VideoOff className="h-3.5 w-3.5" />}
+                <span>{isCameraActive ? "Camera ON" : "Share Camera"}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+
+        {/* Right Desktop Chat Sidebar */}
+        <div className="hidden lg:flex w-80 xl:w-96 flex-col h-full">
+          <ChatPanel
+            messages={messages}
+            currentUserId={currentUser?.id}
+            currentUserName={currentUser?.name || "Viewer"}
+            isHost={isHost}
+            onSendMessage={handleSendMessage}
+            onSendReaction={handleSendReaction}
+            onTyping={handleTyping}
+            typingUsers={typingUsers}
+          />
+        </div>
+
+        {/* Mobile Chat Slide-over Drawer */}
+        {mobileChatOpen && (
+          <div className="fixed inset-0 z-50 lg:hidden flex flex-col justify-end bg-black/60 backdrop-blur-sm">
+            <div className="w-full h-[75vh] rounded-t-2xl bg-[#0d131f] border-t border-gray-700 shadow-2xl flex flex-col overflow-hidden">
+              <div className="flex items-center justify-between p-3 bg-gray-900 border-b border-gray-800">
+                <span className="text-xs font-bold text-white flex items-center gap-1.5">
+                  <MessageSquare className="h-4 w-4 text-emerald-400" />
+                  <span>Live Match Chat</span>
+                </span>
+                <button
+                  onClick={() => setMobileChatOpen(false)}
+                  className="p-1 rounded-lg text-gray-400 hover:text-white hover:bg-gray-800"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+
+              <div className="flex-1 overflow-hidden">
+                <ChatPanel
+                  messages={messages}
+                  currentUserId={currentUser?.id}
+                  currentUserName={currentUser?.name || "Viewer"}
+                  isHost={isHost}
+                  onSendMessage={handleSendMessage}
+                  onSendReaction={handleSendReaction}
+                  onTyping={handleTyping}
+                  typingUsers={typingUsers}
+                />
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Guest Nickname Setup Modal */}
+      {guestPromptOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/85 backdrop-blur-md">
+          <div className="w-full max-w-sm rounded-2xl bg-[#0f172a] border border-gray-700 p-6 shadow-2xl text-center">
+            <div className="inline-flex h-12 w-12 items-center justify-center rounded-2xl bg-gradient-to-tr from-emerald-600 to-green-500 text-2xl shadow-lg mb-3">
+              🏏
+            </div>
+            <h3 className="text-lg font-bold text-white mb-1">Join Watch Party</h3>
+            <p className="text-xs text-gray-400 mb-5">
+              Pick a nickname to jump into the room immediately — no account or signup needed!
+            </p>
+
+            <form onSubmit={handleGuestSubmit} className="space-y-4">
+              <input
+                type="text"
+                required
+                placeholder="Your Nickname (e.g. DhoniFan7)"
+                value={guestNickname}
+                onChange={(e) => setGuestNickname(e.target.value)}
+                className="w-full rounded-xl bg-gray-950 border border-gray-700 px-3.5 py-2.5 text-xs text-white placeholder-gray-500 focus:outline-none focus:border-emerald-500"
+              />
+
+              <button
+                type="submit"
+                className="w-full rounded-xl bg-gradient-to-r from-emerald-600 to-green-600 py-2.5 text-xs font-bold text-white shadow hover:from-emerald-500 hover:to-green-500 transition-all"
+              >
+                Join Room
+              </button>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Host Controls Modal */}
+      {isHost && (
+        <HostControlsModal
+          isOpen={isHostModalOpen}
+          onClose={() => setIsHostModalOpen(false)}
+          isLocked={room.isLocked}
+          allowCamera={room.allowCamera}
+          streamUrl={room.streamUrl || ""}
+          streamType={room.streamType}
+          participants={participants}
+          currentSocketId={socket?.id}
+          onLockToggle={handleLockToggle}
+          onCameraPermissionToggle={handleCameraPermissionToggle}
+          onMuteAll={handleMuteAll}
+          onKickUser={handleKickUser}
+          onTransferHost={handleTransferHost}
+          onChangeStream={handleChangeStream}
+        />
+      )}
+    </div>
+  );
+}
+
