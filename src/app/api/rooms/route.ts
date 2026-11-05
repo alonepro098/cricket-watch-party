@@ -116,8 +116,12 @@ export async function POST(req: NextRequest) {
         allowCamera: room.allowCamera,
       },
     });
-  } catch (error) {
+  } catch (error: any) {
     console.error("Create room error:", error);
-    return NextResponse.json({ error: "Failed to create watch party room" }, { status: 500 });
+    return NextResponse.json({
+      error: "Failed to create watch party room",
+      details: error?.message || String(error),
+      code: error?.code,
+    }, { status: 500 });
   }
 }
