@@ -45,7 +45,7 @@ export default async function RoomPage({
     inviteCode: room.inviteCode,
     isLocked: Boolean(room.isLocked),
     hasPassword: Boolean(room.passwordHash),
-    streamUrl: room.streamUrl || null,
+    streamUrl: room.streamUrl || "https://www.youtube.com/embed/gU74mNz64VU",
     streamType: room.streamType || "YOUTUBE",
     allowVoice: room.allowVoice !== false,
     allowCamera: room.allowCamera !== false,

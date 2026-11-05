@@ -33,18 +33,49 @@ interface RoomItem {
   createdAt: string;
 }
 
+const defaultRooms: RoomItem[] = [
+  {
+    id: "room-ind-aus-demo",
+    title: "India vs Australia - Border-Gavaskar Trophy Watch Party",
+    teams: "India vs Australia",
+    matchTime: new Date(Date.now() + 1000 * 60 * 30).toISOString(),
+    inviteCode: "IND-AUS-2025",
+    isLocked: false,
+    hasPassword: false,
+    streamUrl: "https://www.youtube.com/embed/gU74mNz64VU",
+    streamType: "YOUTUBE",
+    allowVoice: true,
+    allowCamera: true,
+    createdAt: new Date().toISOString(),
+  },
+  {
+    id: "room-csk-mi-demo",
+    title: "CSK vs MI - IPL Mega Watch Room",
+    teams: "CSK vs MI",
+    matchTime: new Date(Date.now() + 1000 * 60 * 180).toISOString(),
+    inviteCode: "IPL-CSK-MI",
+    isLocked: false,
+    hasPassword: false,
+    streamUrl: "https://www.youtube.com/embed/gU74mNz64VU",
+    streamType: "YOUTUBE",
+    allowVoice: true,
+    allowCamera: true,
+    createdAt: new Date().toISOString(),
+  },
+];
+
 export default function HomePage() {
   const router = useRouter();
   const [inviteCodeInput, setInviteCodeInput] = useState("");
-  const [activeRooms, setActiveRooms] = useState<RoomItem[]>([]);
-  const [loadingRooms, setLoadingRooms] = useState(true);
+  const [activeRooms, setActiveRooms] = useState<RoomItem[]>(defaultRooms);
+  const [loadingRooms, setLoadingRooms] = useState(false);
   const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
 
   // Form state for creating room
   const [title, setTitle] = useState("");
   const [teams, setTeams] = useState("");
-  const [streamUrl, setStreamUrl] = useState("");
-  const [streamType, setStreamType] = useState("MP4");
+  const [streamUrl, setStreamUrl] = useState("https://youtu.be/gU74mNz64VU");
+  const [streamType, setStreamType] = useState("YOUTUBE");
   const [password, setPassword] = useState("");
   const [creating, setCreating] = useState(false);
   const [formError, setFormError] = useState("");

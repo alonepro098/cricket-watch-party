@@ -4,6 +4,8 @@ import { getUserFromRequest } from "@/lib/auth";
 
 export const runtime = "nodejs";
 
+const reactionStore = new Map<string, any[]>();
+
 export async function GET(
   req: NextRequest,
   { params }: { params: Promise<{ code: string }> }
@@ -32,8 +34,11 @@ export async function GET(
       }
     }
 
+    const reactions = reactionStore.get(room.id) || [];
+
     return NextResponse.json({
       messages,
+      reactions,
       timestamp: new Date().toISOString(),
     });
   } catch (error) {
@@ -78,5 +83,35 @@ export async function POST(
   } catch (error) {
     console.error("Save message error:", error);
     return NextResponse.json({ error: "Failed to post message" }, { status: 500 });
+  }
+}
+
+export async function PUT(
+  req: NextRequest,
+  { params }: { params: Promise<{ code: string }> }
+) {
+  try {
+    const { code } = await params;
+    const inviteCode = decodeURIComponent(code || "").trim().toUpperCase();
+
+    const room = await db.room.findUnique({ where: { inviteCode } });
+    if (!room) {
+      return NextResponse.json({ error: "Room not found" }, { status: 404 });
+    }
+
+    const reaction = await req.json();
+    if (!reactionStore.has(room.id)) {
+      reactionStore.set(room.id, []);
+    }
+    const list = reactionStore.get(room.id)!;
+    list.push(reaction);
+    if (list.length > 30) {
+      list.splice(0, list.length - 30);
+    }
+
+    return NextResponse.json({ success: true });
+  } catch (error) {
+    console.error("Reaction store error:", error);
+    return NextResponse.json({ error: "Failed to store reaction" }, { status: 500 });
   }
 }
