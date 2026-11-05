@@ -84,3 +84,4 @@ export async function POST(req: NextRequest, { params }: { params: { code: strin
     return NextResponse.json({ error: "Failed to post message" }, { status: 500 });
   }
 }
+
