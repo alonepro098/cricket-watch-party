@@ -16,8 +16,12 @@ export async function GET() {
       inviteCode: r.inviteCode,
       isLocked: r.isLocked,
       hasPassword: !!r.passwordHash,
-      streamUrl: r.streamUrl,
-      streamType: r.streamType,
+      streamUrl: (!r.streamUrl || r.streamUrl.includes("BigBuckBunny"))
+        ? "https://www.youtube.com/embed/gU74mNz64VU"
+        : r.streamUrl,
+      streamType: (!r.streamUrl || r.streamUrl.includes("BigBuckBunny"))
+        ? "YOUTUBE"
+        : r.streamType,
       allowVoice: r.allowVoice,
       allowCamera: r.allowCamera,
       hostId: r.hostId,

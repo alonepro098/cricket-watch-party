@@ -37,6 +37,13 @@ export default async function RoomPage({
     return <RoomNotFoundState code={code} />;
   }
 
+  let resolvedStreamUrl = room.streamUrl || "https://www.youtube.com/embed/gU74mNz64VU";
+  let resolvedStreamType = room.streamType || "YOUTUBE";
+  if (resolvedStreamUrl.includes("BigBuckBunny")) {
+    resolvedStreamUrl = "https://www.youtube.com/embed/gU74mNz64VU";
+    resolvedStreamType = "YOUTUBE";
+  }
+
   const initialRoom = {
     id: room.id,
     title: room.title,
@@ -45,8 +52,8 @@ export default async function RoomPage({
     inviteCode: room.inviteCode,
     isLocked: Boolean(room.isLocked),
     hasPassword: Boolean(room.passwordHash),
-    streamUrl: room.streamUrl || "https://www.youtube.com/embed/gU74mNz64VU",
-    streamType: room.streamType || "YOUTUBE",
+    streamUrl: resolvedStreamUrl,
+    streamType: resolvedStreamType,
     allowVoice: room.allowVoice !== false,
     allowCamera: room.allowCamera !== false,
     hostId: room.hostId || null,

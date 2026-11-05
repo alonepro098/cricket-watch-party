@@ -59,8 +59,12 @@ export async function GET(
         inviteCode: room.inviteCode,
         isLocked: room.isLocked,
         hasPassword: !!room.passwordHash,
-        streamUrl: room.streamUrl,
-        streamType: room.streamType,
+        streamUrl: (!room.streamUrl || room.streamUrl.includes("BigBuckBunny"))
+          ? "https://www.youtube.com/embed/gU74mNz64VU"
+          : room.streamUrl,
+        streamType: (!room.streamUrl || room.streamUrl.includes("BigBuckBunny"))
+          ? "YOUTUBE"
+          : room.streamType,
         allowVoice: room.allowVoice,
         allowCamera: room.allowCamera,
         hostId: room.hostId,

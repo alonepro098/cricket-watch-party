@@ -600,7 +600,8 @@ export default function RoomClient({ initialRoom, code, initialUser = null }: Ro
           {/* Cricket Match Stream Player */}
           <div className="flex-1 bg-black relative flex items-center justify-center overflow-hidden">
             <VideoPlayer
-              streamUrl={room.streamUrl || "https://youtu.be/gU74mNz64VU"}
+              streamUrl={room.streamUrl || "https://www.youtube.com/embed/gU74mNz64VU"}
+              videoId="gU74mNz64VU"
               streamType={room.streamType || "YOUTUBE"}
               title={room.title}
               teams={room.teams}
