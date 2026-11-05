@@ -11,12 +11,14 @@ export default function LoginPage() {
   const [password, setPassword] = useState("");
   const [guestName, setGuestName] = useState("");
   const [error, setError] = useState("");
+  const [isEmailNotConfirmed, setIsEmailNotConfirmed] = useState(false);
   const [loading, setLoading] = useState(false);
   const [guestLoading, setGuestLoading] = useState(false);
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     setError("");
+    setIsEmailNotConfirmed(false);
     setLoading(true);
 
     try {
@@ -29,6 +31,9 @@ export default function LoginPage() {
       const data = await res.json();
       if (!res.ok) {
         setError(data.error || "Login failed");
+        if (data.isEmailNotConfirmed || (data.error && data.error.includes("Email not confirmed"))) {
+          setIsEmailNotConfirmed(true);
+        }
         setLoading(false);
         return;
       }
@@ -79,8 +84,16 @@ export default function LoginPage() {
         </div>
 
         {error && (
-          <div className="mb-4 rounded-xl bg-red-950/60 border border-red-800 p-3 text-xs text-red-200">
-            {error}
+          <div className="mb-4 rounded-xl bg-red-950/60 border border-red-800 p-3.5 text-xs text-red-200 space-y-2">
+            <div className="font-semibold">{error}</div>
+            {isEmailNotConfirmed && (
+              <div className="bg-black/40 p-2.5 rounded-lg border border-red-900/40 text-[11px] text-gray-300 space-y-1.5">
+                <p className="font-bold text-amber-300">Supabase Fix:</p>
+                <p>1. Open Supabase Dashboard → <strong>Authentication</strong> → <strong>Sign In / Providers</strong> → <strong>Email</strong></p>
+                <p>2. Toggle <strong>&quot;Confirm email&quot;</strong> to <strong>OFF</strong>.</p>
+                <p>3. Or run SQL: <code className="bg-gray-900 px-1 py-0.5 rounded text-amber-400 font-mono text-[10px]">UPDATE auth.users SET email_confirmed_at = NOW();</code></p>
+              </div>
+            )}
           </div>
         )}
 

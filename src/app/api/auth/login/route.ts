@@ -10,8 +10,10 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "Email and password are required" }, { status: 400 });
     }
 
+    const cleanEmail = email.toLowerCase().trim();
+
     const user = await db.user.findUnique({
-      where: { email: email.toLowerCase().trim() },
+      where: { email: cleanEmail },
     });
 
     if (!user || !user.passwordHash) {
@@ -54,8 +56,20 @@ export async function POST(req: NextRequest) {
 
     return response;
   } catch (error: any) {
+    const errorMsg = error?.message || String(error);
     console.error("Login error:", error);
-    return NextResponse.json({ error: "Authentication failed" }, { status: 500 });
+
+    // Check for Supabase "email not confirmed" error
+    if (errorMsg.toLowerCase().includes("email not confirmed") || errorMsg.toLowerCase().includes("confirm email")) {
+      return NextResponse.json(
+        {
+          error: "Email not confirmed. In Supabase Dashboard: go to Authentication → Sign In / Providers → Email, and turn 'Confirm email' OFF.",
+          isEmailNotConfirmed: true,
+        },
+        { status: 403 }
+      );
+    }
+
+    return NextResponse.json({ error: "Authentication failed. Please verify credentials." }, { status: 500 });
   }
 }
-

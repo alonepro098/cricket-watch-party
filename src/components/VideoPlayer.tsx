@@ -1,17 +1,25 @@
 "use client";
 
 import { useState, useRef, useMemo } from "react";
-import { Maximize2, Minimize2, Radio, Volume2, VolumeX, ShieldAlert, Tv, ExternalLink } from "lucide-react";
+import { Maximize2, Minimize2, Radio, Volume2, VolumeX, Tv, ExternalLink } from "lucide-react";
 
 interface VideoPlayerProps {
   streamUrl?: string | null;
+  videoId?: string;
   streamType?: string;
   title: string;
   teams: string;
   viewerCount?: number;
 }
 
-export function VideoPlayer({ streamUrl, streamType = "EMBED", title, teams, viewerCount = 1 }: VideoPlayerProps) {
+export function VideoPlayer({
+  streamUrl,
+  videoId,
+  streamType = "EMBED",
+  title,
+  teams,
+  viewerCount = 1,
+}: VideoPlayerProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
   const [isFullscreen, setIsFullscreen] = useState(false);
@@ -35,8 +43,9 @@ export function VideoPlayer({ streamUrl, streamType = "EMBED", title, teams, vie
 
   // Clean and parse URL (extract src if user pasted an entire <iframe> embed code)
   const parsedStreamUrl = useMemo(() => {
-    if (!streamUrl) return "";
-    let clean = streamUrl.trim();
+    const raw = streamUrl || videoId || "";
+    if (!raw) return "";
+    let clean = raw.trim();
     if (clean.includes("<iframe") && clean.includes("src=")) {
       const match = clean.match(/src=["']([^"']+)["']/i);
       if (match && match[1]) {
@@ -44,12 +53,21 @@ export function VideoPlayer({ streamUrl, streamType = "EMBED", title, teams, vie
       }
     }
     return clean;
-  }, [streamUrl]);
+  }, [streamUrl, videoId]);
+
+  // Check if raw input is an 11-char YouTube ID (e.g. gU74mNz64VU)
+  const isRawVideoId = useMemo(() => {
+    return (
+      (videoId && /^[a-zA-Z0-9_-]{11}$/.test(videoId.trim())) ||
+      (parsedStreamUrl && /^[a-zA-Z0-9_-]{11}$/.test(parsedStreamUrl.trim()))
+    );
+  }, [videoId, parsedStreamUrl]);
 
   // Check if URL is YouTube
   const isYouTube = useMemo(() => {
+    if (isRawVideoId) return true;
     return /(?:youtu\.be\/|youtube\.com\/)/i.test(parsedStreamUrl);
-  }, [parsedStreamUrl]);
+  }, [isRawVideoId, parsedStreamUrl]);
 
   // Check if URL is a direct media file (.mp4, .webm, .m3u8)
   const isDirectVideo = useMemo(() => {
@@ -67,19 +85,27 @@ export function VideoPlayer({ streamUrl, streamType = "EMBED", title, teams, vie
 
   // Extract clean YouTube embed URL
   const embedUrl = useMemo(() => {
+    if (videoId && /^[a-zA-Z0-9_-]{11}$/.test(videoId.trim())) {
+      return `https://www.youtube.com/embed/${videoId.trim()}`;
+    }
+
     if (!parsedStreamUrl) return "";
+
+    if (/^[a-zA-Z0-9_-]{11}$/.test(parsedStreamUrl.trim())) {
+      return `https://www.youtube.com/embed/${parsedStreamUrl.trim()}`;
+    }
 
     if (isYouTube) {
       const ytMatch = parsedStreamUrl.match(
         /(?:youtu\.be\/|youtube\.com\/(?:embed\/|v\/|watch\?v=|watch\?.+&v=|live\/|shorts\/))([\w-]{11})/i
       );
       if (ytMatch && ytMatch[1]) {
-        return `https://www.youtube.com/embed/${ytMatch[1]}?autoplay=1&mute=1&enablejsapi=1&rel=0`;
+        return `https://www.youtube.com/embed/${ytMatch[1]}`;
       }
     }
 
     return parsedStreamUrl;
-  }, [isYouTube, parsedStreamUrl]);
+  }, [videoId, isYouTube, parsedStreamUrl]);
 
   return (
     <div
@@ -118,7 +144,7 @@ export function VideoPlayer({ streamUrl, streamType = "EMBED", title, teams, vie
 
       {/* Main Stream Area */}
       <div className="relative flex-1 w-full h-full flex items-center justify-center min-h-[340px] sm:min-h-[460px] bg-neutral-950">
-        {parsedStreamUrl ? (
+        {embedUrl || parsedStreamUrl ? (
           isDirectVideo ? (
             <div className="relative w-full h-full flex items-center justify-center">
               <video
@@ -140,7 +166,7 @@ export function VideoPlayer({ streamUrl, streamType = "EMBED", title, teams, vie
               </button>
             </div>
           ) : (
-            <div className="relative w-full h-full">
+            <div className="relative w-full h-full aspect-video flex items-center justify-center">
               <iframe
                 src={embedUrl}
                 title={title}
@@ -162,11 +188,11 @@ export function VideoPlayer({ streamUrl, streamType = "EMBED", title, teams, vie
             </div>
             <h3 className="text-lg font-bold text-white mb-1">Awaiting Match Stream</h3>
             <p className="text-xs text-gray-400 mb-4 leading-relaxed">
-              The host hasn&apos;t connected a live match feed yet. Sit tight or ask the host to provide the stream URL or iframe embed!
+              The host hasn&apos;t connected a live match feed yet. Provide a stream URL or YouTube Video ID (e.g. <code className="text-amber-400 font-mono">gU74mNz64VU</code>) to start streaming!
             </p>
             <div className="inline-flex items-center gap-2 rounded-lg bg-emerald-950/40 border border-emerald-800/40 px-3.5 py-1.5 text-xs text-emerald-300">
               <Tv className="h-4 w-4 text-emerald-400" />
-              <span>Supports YouTube, HLS (.m3u8), MP4 feeds, or licensed provider iframe embeds</span>
+              <span>Supports YouTube Video ID, HLS (.m3u8), MP4 feeds, or licensed provider iframe embeds</span>
             </div>
           </div>
         )}
@@ -178,7 +204,7 @@ export function VideoPlayer({ streamUrl, streamType = "EMBED", title, teams, vie
           <span className="font-semibold text-gray-300">{title}</span>
         </div>
         <div className="flex items-center gap-3">
-          {parsedStreamUrl && (
+          {parsedStreamUrl && !isRawVideoId && (
             <a
               href={parsedStreamUrl}
               target="_blank"

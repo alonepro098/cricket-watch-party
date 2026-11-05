@@ -202,7 +202,9 @@ export default function AdminPage() {
         }),
       });
 
-      if (res.ok) {
+      const data = await res.json();
+      if (res.ok && data.room) {
+        console.log("Admin created room inviteCode:", data.room.inviteCode);
         setNewTitle("");
         setNewTeams("");
         setNewStreamUrl("");
@@ -230,7 +232,9 @@ export default function AdminPage() {
         }),
       });
 
-      if (res.ok) {
+      const data = await res.json();
+      if (res.ok && data.room) {
+        console.log("Admin spawned match room inviteCode:", data.room.inviteCode);
         loadRooms();
         setActiveTab("rooms");
       }

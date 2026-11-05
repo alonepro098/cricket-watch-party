@@ -50,7 +50,13 @@ export function HostControlsModal({
 
   const handleSaveStream = (e: React.FormEvent) => {
     e.preventDefault();
-    onChangeStream(newStreamUrl.trim(), newStreamType);
+    let url = newStreamUrl.trim();
+    let type = newStreamType;
+    if (/^[a-zA-Z0-9_-]{11}$/.test(url)) {
+      url = `https://www.youtube.com/embed/${url}`;
+      type = "YOUTUBE";
+    }
+    onChangeStream(url, type);
     setStreamSavedNotice(true);
     setTimeout(() => setStreamSavedNotice(false), 2500);
   };

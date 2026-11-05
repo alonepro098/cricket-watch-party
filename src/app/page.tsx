@@ -95,6 +95,7 @@ export default function HomePage() {
         return;
       }
 
+      console.log("Created room inviteCode:", data.room.inviteCode);
       router.push(`/room/${data.room.inviteCode}`);
     } catch (err) {
       setFormError("An unexpected error occurred");
