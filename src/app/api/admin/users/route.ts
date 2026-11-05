@@ -2,6 +2,8 @@ import { NextRequest, NextResponse } from "next/server";
 import { getUserFromRequest } from "@/lib/auth";
 import { db } from "@/lib/db";
 
+export const runtime = "nodejs";
+
 export async function GET(req: NextRequest) {
   const user = getUserFromRequest(req);
   if (!user || user.role !== "ADMIN") {

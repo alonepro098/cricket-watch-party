@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createGuestSession, TOKEN_NAME } from "@/lib/auth";
 
+export const runtime = "nodejs";
+
 export async function POST(req: NextRequest) {
   try {
     const { name } = await req.json();

@@ -2,6 +2,8 @@ import { NextRequest, NextResponse } from "next/server";
 import { getUserFromRequest } from "@/lib/auth";
 import { getCricketApiKey, setCricketApiKey } from "@/lib/cricket-api";
 
+export const runtime = "nodejs";
+
 export async function GET(req: NextRequest) {
   const user = getUserFromRequest(req);
   if (!user || user.role !== "ADMIN") {

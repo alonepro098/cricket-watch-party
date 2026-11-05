@@ -2,6 +2,8 @@ import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
 import { comparePassword, getUserFromRequest } from "@/lib/auth";
 
+export const runtime = "nodejs";
+
 export async function GET(
   req: NextRequest,
   context: { params: Promise<{ code: string }> | { code: string } }

@@ -181,6 +181,7 @@ export const db = {
           if (room) return room;
         }
       } catch (err) {
+        console.error("Prisma room.findUnique error, falling back to memory:", err);
         dbMode = "memory";
       }
 
@@ -243,7 +244,8 @@ export const db = {
         if (dbMode === "postgres") {
           return await prisma.room.create({ data });
         }
-      } catch {
+      } catch (err) {
+        console.error("Prisma room.create error, falling back to memory:", err);
         dbMode = "memory";
       }
       const newRoom = {

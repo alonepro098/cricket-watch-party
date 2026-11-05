@@ -8,7 +8,7 @@ interface VideoPlayerProps {
   videoId?: string;
   streamType?: string;
   title: string;
-  teams: string;
+  teams?: string;
   viewerCount?: number;
 }
 

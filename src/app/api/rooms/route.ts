@@ -2,6 +2,8 @@ import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
 import { getUserFromRequest, hashPassword } from "@/lib/auth";
 
+export const runtime = "nodejs";
+
 export async function GET() {
   try {
     const rooms = await db.room.findMany();
@@ -23,6 +25,7 @@ export async function GET() {
     }));
     return NextResponse.json({ rooms: sanitized });
   } catch (error) {
+    console.error("Failed to fetch rooms:", error);
     return NextResponse.json({ error: "Failed to fetch rooms" }, { status: 500 });
   }
 }
@@ -70,7 +73,14 @@ export async function POST(req: NextRequest) {
       }
     }
 
-    const hostId = userPayload?.userId && !userPayload.isGuest ? userPayload.userId : null;
+    // Ensure hostId is only set if user genuinely exists in db to prevent foreign key errors
+    let validHostId: string | null = null;
+    if (userPayload?.userId && !userPayload.isGuest) {
+      const hostUser = await db.user.findUnique({ where: { id: userPayload.userId } }).catch(() => null);
+      if (hostUser) {
+        validHostId = hostUser.id;
+      }
+    }
 
     const room = await db.room.create({
       data: {
@@ -84,9 +94,11 @@ export async function POST(req: NextRequest) {
         streamType: resolvedStreamType,
         allowVoice: true,
         allowCamera: true,
-        hostId,
+        hostId: validHostId,
       },
     });
+
+    console.log("Room created successfully:", { id: room.id, inviteCode: room.inviteCode, title: room.title });
 
     return NextResponse.json({
       success: true,
@@ -109,4 +121,3 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "Failed to create watch party room" }, { status: 500 });
   }
 }
-
