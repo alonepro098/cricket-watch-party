@@ -1,17 +1,17 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
+import { prisma } from "@/lib/prisma";
 import { comparePassword, getUserFromRequest } from "@/lib/auth";
 
 export const runtime = "nodejs";
 
 export async function GET(
   req: NextRequest,
-  context: { params: Promise<{ code: string }> | { code: string } }
+  { params }: { params: Promise<{ code: string }> }
 ) {
   try {
-    const resolvedParams = await Promise.resolve(context.params);
-    const rawCode = resolvedParams?.code || "";
-    const inviteCode = decodeURIComponent(rawCode).trim().toUpperCase();
+    const { code } = await params;
+    const inviteCode = decodeURIComponent(code || "").trim().toUpperCase();
 
     console.log("url code:", inviteCode);
 
@@ -19,9 +19,21 @@ export async function GET(
       return NextResponse.json({ error: "Invite code is missing" }, { status: 400 });
     }
 
-    const room = await db.room.findUnique({
-      where: { inviteCode },
-    });
+    let room = null;
+    try {
+      room = await prisma.room.findUnique({
+        where: { inviteCode },
+        include: { host: { select: { id: true, name: true, email: true } } },
+      });
+    } catch (err) {
+      console.warn("Prisma room lookup error, falling back to db:", err);
+    }
+
+    if (!room) {
+      room = await db.room.findUnique({
+        where: { inviteCode },
+      });
+    }
 
     console.log("room:", room ? { id: room.id, inviteCode: room.inviteCode, title: room.title } : null);
 
@@ -65,18 +77,20 @@ export async function GET(
 
 export async function POST(
   req: NextRequest,
-  context: { params: Promise<{ code: string }> | { code: string } }
+  { params }: { params: Promise<{ code: string }> }
 ) {
   try {
-    const resolvedParams = await Promise.resolve(context.params);
-    const rawCode = resolvedParams?.code || "";
-    const inviteCode = decodeURIComponent(rawCode).trim().toUpperCase();
+    const { code } = await params;
+    const inviteCode = decodeURIComponent(code || "").trim().toUpperCase();
 
     const { password } = await req.json();
 
-    const room = await db.room.findUnique({
-      where: { inviteCode },
-    });
+    let room = null;
+    try {
+      room = await prisma.room.findUnique({ where: { inviteCode } });
+    } catch {
+      room = await db.room.findUnique({ where: { inviteCode } });
+    }
 
     if (!room) {
       return NextResponse.json({ error: "Room not found" }, { status: 404 });

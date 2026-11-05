@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
+import { prisma } from "@/lib/prisma";
 import { getUserFromRequest, hashPassword } from "@/lib/auth";
 
 export const runtime = "nodejs";
@@ -49,7 +50,12 @@ export async function POST(req: NextRequest) {
     }
 
     // Check code collision
-    const existing = await db.room.findUnique({ where: { inviteCode } });
+    let existing = null;
+    try {
+      existing = await prisma.room.findUnique({ where: { inviteCode } });
+    } catch {
+      existing = await db.room.findUnique({ where: { inviteCode } });
+    }
     if (existing) {
       inviteCode = `${inviteCode}-${Math.floor(100 + Math.random() * 900)}`;
     }
@@ -76,29 +82,37 @@ export async function POST(req: NextRequest) {
     // Ensure hostId is only set if user genuinely exists in db to prevent foreign key errors
     let validHostId: string | null = null;
     if (userPayload?.userId && !userPayload.isGuest) {
-      const hostUser = await db.user.findUnique({ where: { id: userPayload.userId } }).catch(() => null);
-      if (hostUser) {
-        validHostId = hostUser.id;
+      try {
+        const hostUser = await prisma.user.findUnique({ where: { id: userPayload.userId } });
+        if (hostUser) validHostId = hostUser.id;
+      } catch {
+        const hostUser = await db.user.findUnique({ where: { id: userPayload.userId } }).catch(() => null);
+        if (hostUser) validHostId = hostUser.id;
       }
     }
 
-    const room = await db.room.create({
-      data: {
-        title: title.trim(),
-        teams: teams.trim(),
-        matchTime: matchTime ? new Date(matchTime) : new Date(),
-        inviteCode,
-        isLocked: false,
-        passwordHash,
-        streamUrl: rawUrl,
-        streamType: resolvedStreamType,
-        allowVoice: true,
-        allowCamera: true,
-        hostId: validHostId,
-      },
-    });
-
-    console.log("Room created successfully:", { id: room.id, inviteCode: room.inviteCode, title: room.title });
+    let room;
+    try {
+      room = await prisma.room.create({
+        data: {
+          title: title.trim(),
+          teams: teams.trim(),
+          matchTime: matchTime ? new Date(matchTime) : new Date(),
+          inviteCode,
+          isLocked: false,
+          passwordHash,
+          streamUrl: rawUrl,
+          streamType: resolvedStreamType,
+          allowVoice: true,
+          allowCamera: true,
+          hostId: validHostId,
+        },
+      });
+      console.log("Room created:", room);
+    } catch (error) {
+      console.error("Room create failed:", error);
+      throw error;
+    }
 
     return NextResponse.json({
       success: true,

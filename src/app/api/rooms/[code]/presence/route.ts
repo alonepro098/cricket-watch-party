@@ -27,12 +27,11 @@ const roomReactionsMap = new Map<string, StoredReaction[]>();
 
 export async function GET(
   req: NextRequest,
-  context: { params: Promise<{ code: string }> | { code: string } }
+  { params }: { params: Promise<{ code: string }> }
 ) {
   try {
-    const resolvedParams = await Promise.resolve(context.params);
-    const rawCode = resolvedParams?.code || "";
-    const inviteCode = decodeURIComponent(rawCode).trim().toUpperCase();
+    const { code } = await params;
+    const inviteCode = decodeURIComponent(code || "").trim().toUpperCase();
 
     const room = await db.room.findUnique({ where: { inviteCode } });
     if (!room) {
@@ -80,12 +79,11 @@ export async function GET(
 
 export async function POST(
   req: NextRequest,
-  context: { params: Promise<{ code: string }> | { code: string } }
+  { params }: { params: Promise<{ code: string }> }
 ) {
   try {
-    const resolvedParams = await Promise.resolve(context.params);
-    const rawCode = resolvedParams?.code || "";
-    const inviteCode = decodeURIComponent(rawCode).trim().toUpperCase();
+    const { code } = await params;
+    const inviteCode = decodeURIComponent(code || "").trim().toUpperCase();
 
     const room = await db.room.findUnique({ where: { inviteCode } });
     if (!room) {
@@ -139,5 +137,28 @@ export async function POST(
     return NextResponse.json({ success: true, viewerCount: viewers.size });
   } catch (error) {
     return NextResponse.json({ error: "Failed to update presence" }, { status: 500 });
+  }
+}
+
+export async function DELETE(
+  req: NextRequest,
+  { params }: { params: Promise<{ code: string }> }
+) {
+  try {
+    const { code } = await params;
+    const inviteCode = decodeURIComponent(code || "").trim().toUpperCase();
+
+    const room = await db.room.findUnique({ where: { inviteCode } });
+    if (!room) {
+      return NextResponse.json({ error: "Room not found" }, { status: 404 });
+    }
+
+    const { clientId } = await req.json();
+    if (clientId && roomViewersMap.has(room.id)) {
+      roomViewersMap.get(room.id)!.delete(clientId);
+    }
+    return NextResponse.json({ success: true });
+  } catch {
+    return NextResponse.json({ success: true });
   }
 }
