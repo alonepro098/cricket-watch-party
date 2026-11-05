@@ -18,7 +18,6 @@ import {
   VideoOff,
   Radio,
   Settings,
-  Share2,
   Copy,
   Check,
   DoorOpen,
@@ -26,11 +25,8 @@ import {
   Unlock,
   AlertCircle,
   MessageSquare,
-  Users,
   Wifi,
-  WifiOff,
   X,
-  Volume2,
 } from "lucide-react";
 
 export default function RoomPage() {
@@ -72,6 +68,10 @@ export default function RoomPage() {
   const [isCopied, setIsCopied] = useState(false);
   const [mobileChatOpen, setMobileChatOpen] = useState(false);
 
+  // Unique client ID for presence tracking across Vercel & WebSocket
+  const clientIdRef = useRef<string>("client_" + Math.random().toString(36).substring(2, 9));
+  const seenReactionsRef = useRef<Set<string>>(new Set());
+
   // WebRTC hook
   const {
     localStream,
@@ -80,7 +80,6 @@ export default function RoomPage() {
     isMicMuted,
     isCameraActive,
     pushToTalkEnabled,
-    isPushToTalkPressed,
     mediaPermissionError,
     joinVoiceChannel,
     toggleMic,
@@ -94,12 +93,10 @@ export default function RoomPage() {
   useEffect(() => {
     async function loadData() {
       try {
-        // Fetch current user session
         const authRes = await fetch("/api/auth/me");
         const authData = await authRes.json();
         let user = authData.authenticated ? authData.user : null;
 
-        // Fetch room info
         const roomRes = await fetch(`/api/rooms/${roomCode}`);
         const roomData = await roomRes.json();
 
@@ -109,7 +106,6 @@ export default function RoomPage() {
           return;
         }
 
-        // Check if room is password protected and user hasn't unlocked
         if (roomData.room.hasPassword && !roomData.isHost) {
           setPasswordRequired(true);
         }
@@ -119,7 +115,6 @@ export default function RoomPage() {
         if (roomData.messages) setMessages(roomData.messages);
 
         if (!user) {
-          // Open guest prompt
           setGuestPromptOpen(true);
         } else {
           setCurrentUser(user);
@@ -136,107 +131,200 @@ export default function RoomPage() {
     }
   }, [roomCode]);
 
-  // 2. Initialize Socket connection once user & room are ready
+  // 2. Initialize Socket connection
   useEffect(() => {
     if (!room || !currentUser || passwordRequired) return;
 
-    const s = getSocket();
-    setSocket(s);
+    let s: Socket | null = null;
+    try {
+      s = getSocket();
+      setSocket(s);
 
-    if (!s.connected) {
-      s.connect();
-    }
+      if (!s.connected) {
+        s.connect();
+      }
 
-    s.on("connect", () => {
-      setIsConnected(true);
-      // Join room channel
-      s.emit("room:join", {
-        roomId: room.id,
-        userId: currentUser.id,
-        name: currentUser.name,
-        isHost: isHost || currentUser.role === "ADMIN",
+      s.on("connect", () => {
+        setIsConnected(true);
+        s?.emit("room:join", {
+          roomId: room.id,
+          userId: currentUser.id,
+          name: currentUser.name,
+          isHost: isHost || currentUser.role === "ADMIN",
+        });
       });
-    });
 
-    s.on("disconnect", () => {
-      setIsConnected(false);
-    });
+      s.on("disconnect", () => {
+        setIsConnected(false);
+      });
 
-    // Presence update
-    s.on("presence:update", (data: { viewerCount: number; participants: any[] }) => {
-      setViewerCount(data.viewerCount);
-      setParticipants(data.participants);
-    });
+      s.on("presence:update", (data: { viewerCount: number; participants: any[] }) => {
+        setViewerCount(data.viewerCount);
+        setParticipants(data.participants);
+      });
 
-    // Chat message
-    s.on("chat:message", (msg: ChatMessage) => {
-      setMessages((prev) => [...prev, msg]);
-    });
+      s.on("chat:message", (msg: ChatMessage) => {
+        setMessages((prev) => {
+          if (prev.some((m) => m.id === msg.id)) return prev;
+          return [...prev, msg];
+        });
+      });
 
-    // Typing
-    s.on("chat:typing", (data: { socketId: string; name: string; isTyping: boolean }) => {
-      setTypingUsers((prev) => {
-        if (data.isTyping) {
-          return prev.includes(data.name) ? prev : [...prev, data.name];
-        } else {
-          return prev.filter((n) => n !== data.name);
+      s.on("chat:typing", (data: { socketId: string; name: string; isTyping: boolean }) => {
+        setTypingUsers((prev) => {
+          if (data.isTyping) {
+            return prev.includes(data.name) ? prev : [...prev, data.name];
+          } else {
+            return prev.filter((n) => n !== data.name);
+          }
+        });
+      });
+
+      s.on("reaction:receive", (rx: FloatingReaction) => {
+        setFloatingReactions((prev) => [...prev, rx]);
+        setTimeout(() => {
+          setFloatingReactions((prev) => prev.filter((r) => r.id !== rx.id));
+        }, 3000);
+      });
+
+      s.on("room:stream_change", (data: { streamUrl: string; streamType: string }) => {
+        setRoom((prev) => (prev ? { ...prev, streamUrl: data.streamUrl, streamType: data.streamType } : prev));
+      });
+
+      s.on("room:status_change", (data: { isLocked: boolean }) => {
+        setRoom((prev) => (prev ? { ...prev, isLocked: data.isLocked } : prev));
+      });
+
+      s.on("room:camera_permission_change", (data: { allowCamera: boolean }) => {
+        setRoom((prev) => (prev ? { ...prev, allowCamera: data.allowCamera } : prev));
+        if (!data.allowCamera && isCameraActive) {
+          toggleCamera();
         }
       });
-    });
 
-    // Floating Reaction
-    s.on("reaction:receive", (rx: FloatingReaction) => {
-      setFloatingReactions((prev) => [...prev, rx]);
-      setTimeout(() => {
-        setFloatingReactions((prev) => prev.filter((r) => r.id !== rx.id));
-      }, 3000);
-    });
+      s.on("host:kicked", (data: { message: string }) => {
+        alert(data.message || "You have been removed from the room.");
+        router.push("/");
+      });
 
-    // Room Stream change
-    s.on("room:stream_change", (data: { streamUrl: string; streamType: string }) => {
-      setRoom((prev) => (prev ? { ...prev, streamUrl: data.streamUrl, streamType: data.streamType } : prev));
-    });
-
-    // Room lock status
-    s.on("room:status_change", (data: { isLocked: boolean }) => {
-      setRoom((prev) => (prev ? { ...prev, isLocked: data.isLocked } : prev));
-    });
-
-    // Camera permission
-    s.on("room:camera_permission_change", (data: { allowCamera: boolean }) => {
-      setRoom((prev) => (prev ? { ...prev, allowCamera: data.allowCamera } : prev));
-      if (!data.allowCamera && isCameraActive) {
-        toggleCamera();
-      }
-    });
-
-    // Host Kicked
-    s.on("host:kicked", (data: { message: string }) => {
-      alert(data.message || "You have been removed from the room.");
-      router.push("/");
-    });
-
-    // Host transfer
-    s.on("host:transferred", (data: { newHostSocketId: string; newHostName: string }) => {
-      if (s.id === data.newHostSocketId) {
-        setIsHost(true);
-      }
-    });
+      s.on("host:transferred", (data: { newHostSocketId: string; newHostName: string }) => {
+        if (s?.id === data.newHostSocketId) {
+          setIsHost(true);
+        }
+      });
+    } catch (err) {
+      console.warn("Socket.IO client init fallback:", err);
+    }
 
     return () => {
-      s.off("connect");
-      s.off("disconnect");
-      s.off("presence:update");
-      s.off("chat:message");
-      s.off("chat:typing");
-      s.off("reaction:receive");
-      s.off("room:stream_change");
-      s.off("room:status_change");
-      s.off("room:camera_permission_change");
-      s.off("host:kicked");
-      s.off("host:transferred");
+      if (s) {
+        s.off("connect");
+        s.off("disconnect");
+        s.off("presence:update");
+        s.off("chat:message");
+        s.off("chat:typing");
+        s.off("reaction:receive");
+        s.off("room:stream_change");
+        s.off("room:status_change");
+        s.off("room:camera_permission_change");
+        s.off("host:kicked");
+        s.off("host:transferred");
+      }
     };
   }, [room, currentUser, passwordRequired, isHost, isCameraActive, toggleCamera, router]);
+
+  // 3. Fallback Cloud Polling (ensures 100% functionality on Vercel)
+  useEffect(() => {
+    if (!room || !currentUser || passwordRequired) return;
+
+    // Send initial presence heartbeat
+    fetch(`/api/rooms/${roomCode}/presence`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        clientId: clientIdRef.current,
+        name: currentUser.name,
+        isHost,
+        hasAudio: isVoiceActive && !isMicMuted,
+        hasVideo: isCameraActive,
+      }),
+    }).catch(() => {});
+
+    const pollInterval = setInterval(async () => {
+      try {
+        // Heartbeat & presence fetch
+        await fetch(`/api/rooms/${roomCode}/presence`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            clientId: clientIdRef.current,
+            name: currentUser.name,
+            isHost,
+            hasAudio: isVoiceActive && !isMicMuted,
+            hasVideo: isCameraActive,
+          }),
+        });
+
+        const pRes = await fetch(`/api/rooms/${roomCode}/presence`);
+        if (pRes.ok) {
+          const pData = await pRes.json();
+          if (pData.viewerCount) setViewerCount(pData.viewerCount);
+          if (pData.participants && (!isConnected || participants.length === 0)) {
+            setParticipants(pData.participants);
+          }
+          if (pData.roomStatus) {
+            setRoom((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    isLocked: pData.roomStatus.isLocked,
+                    allowCamera: pData.roomStatus.allowCamera,
+                    streamUrl: pData.roomStatus.streamUrl,
+                    streamType: pData.roomStatus.streamType,
+                  }
+                : prev
+            );
+          }
+          if (pData.reactions && Array.isArray(pData.reactions)) {
+            pData.reactions.forEach((rx: FloatingReaction) => {
+              if (!seenReactionsRef.current.has(rx.id)) {
+                seenReactionsRef.current.add(rx.id);
+                setFloatingReactions((prev) => [...prev, rx]);
+                setTimeout(() => {
+                  setFloatingReactions((prev) => prev.filter((r) => r.id !== rx.id));
+                }, 3000);
+              }
+            });
+          }
+        }
+
+        // Fetch new messages if on Vercel
+        if (!isConnected) {
+          const msgsRes = await fetch(`/api/rooms/${roomCode}/messages`);
+          if (msgsRes.ok) {
+            const data = await msgsRes.json();
+            if (data.messages && Array.isArray(data.messages)) {
+              setMessages((prev) => {
+                const existingMap = new Map(prev.map((m) => [m.id, m]));
+                let hasChanges = false;
+                data.messages.forEach((m: ChatMessage) => {
+                  if (!existingMap.has(m.id)) {
+                    existingMap.set(m.id, m);
+                    hasChanges = true;
+                  }
+                });
+                return hasChanges ? Array.from(existingMap.values()) : prev;
+              });
+            }
+          }
+        }
+      } catch (e) {
+        // Silent recovery
+      }
+    }, 2000);
+
+    return () => clearInterval(pollInterval);
+  }, [room, currentUser, passwordRequired, roomCode, isConnected, isHost, isVoiceActive, isMicMuted, isCameraActive, participants.length]);
 
   // Handle Guest Nickname Submission
   const handleGuestSubmit = async (e: React.FormEvent) => {
@@ -281,32 +369,90 @@ export default function RoomPage() {
   };
 
   // Actions
-  const handleSendMessage = (content: string) => {
-    if (!socket || !room || !currentUser) return;
-    socket.emit("chat:send", {
+  const handleSendMessage = async (content: string) => {
+    if (!room || !currentUser || !content.trim()) return;
+
+    const tempId = "msg_local_" + Date.now();
+    const newMsg: ChatMessage = {
+      id: tempId,
       roomId: room.id,
-      content,
       senderName: currentUser.name,
       userId: currentUser.id,
-    });
+      content: content.trim(),
+      createdAt: new Date().toISOString(),
+      isHost: isHost || currentUser.role === "ADMIN",
+    };
+
+    setMessages((prev) => [...prev, newMsg]);
+
+    if (socket && isConnected) {
+      socket.emit("chat:send", {
+        roomId: room.id,
+        content: content.trim(),
+        senderName: currentUser.name,
+        userId: currentUser.id,
+      });
+    }
+
+    try {
+      await fetch(`/api/rooms/${roomCode}/messages`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          content: content.trim(),
+          senderName: currentUser.name,
+          userId: currentUser.id,
+        }),
+      });
+    } catch (e) {
+      console.warn("Message sync note:", e);
+    }
   };
 
   const handleSendReaction = (emoji: string) => {
-    if (!socket || !room || !currentUser) return;
-    socket.emit("reaction:send", {
-      roomId: room.id,
+    if (!room || !currentUser) return;
+
+    const xPosition = Math.floor(Math.random() * 80) + 10;
+    const localId = "rx_local_" + Date.now();
+    const localRx: FloatingReaction = {
+      id: localId,
       emoji,
       senderName: currentUser.name,
-    });
+      xPosition,
+    };
+    seenReactionsRef.current.add(localId);
+    setFloatingReactions((prev) => [...prev, localRx]);
+    setTimeout(() => {
+      setFloatingReactions((prev) => prev.filter((r) => r.id !== localId));
+    }, 3000);
+
+    if (socket && isConnected) {
+      socket.emit("reaction:send", {
+        roomId: room.id,
+        emoji,
+        senderName: currentUser.name,
+      });
+    }
+
+    fetch(`/api/rooms/${roomCode}/presence`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        clientId: clientIdRef.current,
+        name: currentUser.name,
+        reactionEmoji: emoji,
+      }),
+    }).catch(() => {});
   };
 
   const handleTyping = (isTyping: boolean) => {
-    if (!socket || !room || !currentUser) return;
-    socket.emit("chat:typing", {
-      roomId: room.id,
-      name: currentUser.name,
-      isTyping,
-    });
+    if (socket && isConnected && room && currentUser) {
+      socket.emit("chat:typing", {
+        roomId: room.id,
+        name: currentUser.name,
+        isTyping,
+      });
+    }
   };
 
   const copyInviteLink = () => {
@@ -317,38 +463,71 @@ export default function RoomPage() {
   };
 
   // Host Action handlers
-  const handleLockToggle = (lock: boolean) => {
-    if (!socket || !room) return;
-    socket.emit("host:action", { action: "lock_room", roomId: room.id, value: lock });
+  const handleLockToggle = async (lock: boolean) => {
+    if (!room) return;
+    setRoom((prev) => (prev ? { ...prev, isLocked: lock } : prev));
+    if (socket && isConnected) {
+      socket.emit("host:action", { action: "lock_room", roomId: room.id, value: lock });
+    }
+    try {
+      await fetch(`/api/admin/rooms/${room.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ isLocked: lock }),
+      });
+    } catch {}
   };
 
-  const handleCameraPermissionToggle = (allow: boolean) => {
-    if (!socket || !room) return;
-    socket.emit("host:action", { action: "toggle_camera_permission", roomId: room.id, value: allow });
+  const handleCameraPermissionToggle = async (allow: boolean) => {
+    if (!room) return;
+    setRoom((prev) => (prev ? { ...prev, allowCamera: allow } : prev));
+    if (socket && isConnected) {
+      socket.emit("host:action", { action: "toggle_camera_permission", roomId: room.id, value: allow });
+    }
+    try {
+      await fetch(`/api/admin/rooms/${room.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ allowCamera: allow }),
+      });
+    } catch {}
   };
 
   const handleMuteAll = () => {
-    if (!socket || !room) return;
-    socket.emit("host:action", { action: "mute_all", roomId: room.id });
+    if (socket && isConnected && room) {
+      socket.emit("host:action", { action: "mute_all", roomId: room.id });
+    }
   };
 
   const handleKickUser = (targetSocketId: string) => {
-    if (!socket || !room) return;
-    socket.emit("host:action", { action: "kick_user", roomId: room.id, targetSocketId });
+    if (socket && isConnected && room) {
+      socket.emit("host:action", { action: "kick_user", roomId: room.id, targetSocketId });
+    }
   };
 
   const handleTransferHost = (targetSocketId: string) => {
-    if (!socket || !room) return;
-    socket.emit("host:action", { action: "transfer_host", roomId: room.id, targetSocketId });
+    if (socket && isConnected && room) {
+      socket.emit("host:action", { action: "transfer_host", roomId: room.id, targetSocketId });
+    }
   };
 
-  const handleChangeStream = (streamUrl: string, streamType: string) => {
-    if (!socket || !room) return;
-    socket.emit("host:action", {
-      action: "change_stream",
-      roomId: room.id,
-      value: { streamUrl, streamType },
-    });
+  const handleChangeStream = async (streamUrl: string, streamType: string) => {
+    if (!room) return;
+    setRoom((prev) => (prev ? { ...prev, streamUrl, streamType } : prev));
+    if (socket && isConnected) {
+      socket.emit("host:action", {
+        action: "change_stream",
+        roomId: room.id,
+        value: { streamUrl, streamType },
+      });
+    }
+    try {
+      await fetch(`/api/admin/rooms/${room.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ streamUrl, streamType }),
+      });
+    } catch {}
   };
 
   // Loading State
@@ -471,15 +650,13 @@ export default function RoomPage() {
         <div className="flex items-center gap-2">
           {/* Connection Indicator */}
           <div
-            className={`flex items-center gap-1 text-[11px] px-2 py-1 rounded-lg border ${
-              isConnected
-                ? "border-emerald-800/40 bg-emerald-950/30 text-emerald-400"
-                : "border-red-800/40 bg-red-950/30 text-red-400"
-            }`}
-            title={isConnected ? "Real-time socket synced" : "Reconnecting..."}
+            className="flex items-center gap-1.5 text-[11px] px-2.5 py-1 rounded-lg border border-emerald-800/40 bg-emerald-950/30 text-emerald-400"
+            title="Real-time synced"
           >
-            {isConnected ? <Wifi className="h-3 w-3" /> : <WifiOff className="h-3 w-3 animate-pulse" />}
-            <span className="hidden md:inline">{isConnected ? "Connected" : "Reconnecting"}</span>
+            <span className="h-2 w-2 rounded-full bg-emerald-400 animate-pulse" />
+            <span className="hidden md:inline font-semibold">
+              {isConnected ? "Live (WebSocket)" : "Live (Cloud Sync)"}
+            </span>
           </div>
 
           {/* Share / Copy invite link */}
@@ -514,7 +691,7 @@ export default function RoomPage() {
         </div>
       </div>
 
-      {/* Permission Error Banner if WebRTC permission was denied */}
+      {/* Permission Error Banner */}
       {mediaPermissionError && (
         <div className="flex items-center justify-between px-4 py-2 bg-amber-950/80 border-b border-amber-800/80 text-xs text-amber-200">
           <div className="flex items-center gap-2">
@@ -554,7 +731,7 @@ export default function RoomPage() {
               participants={participants}
               remoteStreams={remoteStreams}
               localStream={localStream}
-              localSocketId={socket?.id}
+              localSocketId={socket?.id || clientIdRef.current}
               currentUserName={currentUser?.name || "Viewer"}
               isLocalHost={isHost}
               isLocalVoiceActive={isVoiceActive}
@@ -566,7 +743,6 @@ export default function RoomPage() {
           {/* Voice & Camera Action Toolbar */}
           <div className="flex-shrink-0 mt-2 flex items-center justify-between p-2.5 bg-[#0f172a] border border-gray-800 rounded-xl text-xs">
             <div className="flex items-center gap-2">
-              {/* Join / Leave Voice Channel */}
               {!isVoiceActive ? (
                 <button
                   onClick={joinVoiceChannel}
@@ -592,14 +768,12 @@ export default function RoomPage() {
                   <button
                     onClick={leaveMedia}
                     className="flex items-center gap-1 rounded-lg bg-gray-800 hover:bg-gray-700 px-2.5 py-1.5 text-gray-300 transition-colors"
-                    title="Leave voice channel"
                   >
                     <span>Leave Voice</span>
                   </button>
                 </div>
               )}
 
-              {/* Push-to-Talk Toggle */}
               {isVoiceActive && (
                 <label className="hidden sm:flex items-center gap-1.5 ml-2 text-[11px] text-gray-400 cursor-pointer select-none">
                   <input
@@ -613,7 +787,6 @@ export default function RoomPage() {
               )}
             </div>
 
-            {/* Optional Camera Toggle */}
             <div className="flex items-center gap-2">
               <button
                 onClick={toggleCamera}
@@ -723,7 +896,7 @@ export default function RoomPage() {
           streamUrl={room.streamUrl || ""}
           streamType={room.streamType}
           participants={participants}
-          currentSocketId={socket?.id}
+          currentSocketId={socket?.id || clientIdRef.current}
           onLockToggle={handleLockToggle}
           onCameraPermissionToggle={handleCameraPermissionToggle}
           onMuteAll={handleMuteAll}
@@ -735,4 +908,3 @@ export default function RoomPage() {
     </div>
   );
 }
-

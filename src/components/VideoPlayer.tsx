@@ -1,7 +1,7 @@
 "use client";
 
-import { useState, useRef } from "react";
-import { Maximize2, Minimize2, Radio, Volume2, VolumeX, ShieldAlert, Tv } from "lucide-react";
+import { useState, useRef, useMemo } from "react";
+import { Maximize2, Minimize2, Radio, Volume2, VolumeX, ShieldAlert, Tv, ExternalLink } from "lucide-react";
 
 interface VideoPlayerProps {
   streamUrl?: string | null;
@@ -15,7 +15,7 @@ export function VideoPlayer({ streamUrl, streamType = "EMBED", title, teams, vie
   const containerRef = useRef<HTMLDivElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
   const [isFullscreen, setIsFullscreen] = useState(false);
-  const [isMuted, setIsMuted] = useState(false);
+  const [isDirectMuted, setIsDirectMuted] = useState(true);
 
   const toggleFullscreen = () => {
     if (!containerRef.current) return;
@@ -29,37 +29,65 @@ export function VideoPlayer({ streamUrl, streamType = "EMBED", title, teams, vie
   const toggleMute = () => {
     if (videoRef.current) {
       videoRef.current.muted = !videoRef.current.muted;
-      setIsMuted(videoRef.current.muted);
+      setIsDirectMuted(videoRef.current.muted);
     }
   };
 
-  // Helper to determine if URL is a direct video file or iframe embed
-  const isDirectVideo =
-    streamType === "MP4" ||
-    streamType === "HLS" ||
-    (streamUrl && (streamUrl.endsWith(".mp4") || streamUrl.endsWith(".webm") || streamUrl.endsWith(".m3u8")));
+  // Clean and parse URL (extract src if user pasted an entire <iframe> embed code)
+  const parsedStreamUrl = useMemo(() => {
+    if (!streamUrl) return "";
+    let clean = streamUrl.trim();
+    if (clean.includes("<iframe") && clean.includes("src=")) {
+      const match = clean.match(/src=["']([^"']+)["']/i);
+      if (match && match[1]) {
+        clean = match[1];
+      }
+    }
+    return clean;
+  }, [streamUrl]);
 
-  // Format YouTube URL to embed if standard watch link
-  const getEmbedUrl = (url: string) => {
-    if (!url) return "";
-    if (url.includes("youtube.com/watch?v=")) {
-      const videoId = url.split("watch?v=")[1]?.split("&")[0];
-      return `https://www.youtube.com/embed/${videoId}?autoplay=1&mute=0&rel=0`;
+  // Check if URL is YouTube
+  const isYouTube = useMemo(() => {
+    return /(?:youtu\.be\/|youtube\.com\/)/i.test(parsedStreamUrl);
+  }, [parsedStreamUrl]);
+
+  // Check if URL is a direct media file (.mp4, .webm, .m3u8)
+  const isDirectVideo = useMemo(() => {
+    if (isYouTube) return false;
+    const lower = parsedStreamUrl.toLowerCase();
+    return (
+      streamType === "MP4" ||
+      streamType === "HLS" ||
+      lower.endsWith(".mp4") ||
+      lower.endsWith(".webm") ||
+      lower.endsWith(".ogg") ||
+      lower.endsWith(".m3u8")
+    );
+  }, [isYouTube, parsedStreamUrl, streamType]);
+
+  // Extract clean YouTube embed URL
+  const embedUrl = useMemo(() => {
+    if (!parsedStreamUrl) return "";
+
+    if (isYouTube) {
+      const ytMatch = parsedStreamUrl.match(
+        /(?:youtu\.be\/|youtube\.com\/(?:embed\/|v\/|watch\?v=|watch\?.+&v=|live\/|shorts\/))([\w-]{11})/i
+      );
+      if (ytMatch && ytMatch[1]) {
+        return `https://www.youtube.com/embed/${ytMatch[1]}?autoplay=1&mute=1&enablejsapi=1&rel=0`;
+      }
     }
-    if (url.includes("youtu.be/")) {
-      const videoId = url.split("youtu.be/")[1]?.split("?")[0];
-      return `https://www.youtube.com/embed/${videoId}?autoplay=1&mute=0&rel=0`;
-    }
-    return url;
-  };
+
+    return parsedStreamUrl;
+  }, [isYouTube, parsedStreamUrl]);
 
   return (
     <div
       ref={containerRef}
-      className="relative flex flex-col w-full h-full bg-black rounded-xl overflow-hidden border border-gray-800 shadow-2xl group"
+      className="relative flex flex-col w-full h-full bg-black rounded-xl overflow-hidden border border-gray-800 shadow-2xl group select-none"
     >
       {/* Top match header overlay */}
-      <div className="absolute top-0 inset-x-0 z-20 flex items-center justify-between p-3.5 bg-gradient-to-b from-black/80 via-black/40 to-transparent pointer-events-none">
+      <div className="absolute top-0 inset-x-0 z-20 flex items-center justify-between p-3.5 bg-gradient-to-b from-black/85 via-black/40 to-transparent pointer-events-none">
         <div className="flex items-center gap-2.5 pointer-events-auto">
           <div className="flex items-center gap-1.5 rounded-full bg-red-600/90 px-2.5 py-1 text-xs font-bold text-white shadow-lg backdrop-blur-md">
             <Radio className="h-3.5 w-3.5 animate-pulse text-white" />
@@ -90,25 +118,37 @@ export function VideoPlayer({ streamUrl, streamType = "EMBED", title, teams, vie
 
       {/* Main Stream Area */}
       <div className="relative flex-1 w-full h-full flex items-center justify-center min-h-[340px] sm:min-h-[460px] bg-neutral-950">
-        {streamUrl ? (
+        {parsedStreamUrl ? (
           isDirectVideo ? (
-            <video
-              ref={videoRef}
-              src={streamUrl}
-              autoPlay
-              controls
-              playsInline
-              loop
-              className="w-full h-full object-contain bg-black"
-            />
+            <div className="relative w-full h-full flex items-center justify-center">
+              <video
+                ref={videoRef}
+                src={parsedStreamUrl}
+                autoPlay
+                muted={isDirectMuted}
+                controls
+                playsInline
+                loop
+                className="w-full h-full object-contain bg-black"
+              />
+              <button
+                onClick={toggleMute}
+                className="absolute bottom-4 left-4 z-20 flex items-center gap-1.5 rounded-lg bg-black/70 border border-gray-700 px-3 py-1.5 text-xs text-white backdrop-blur-md hover:bg-black/90 transition-colors"
+              >
+                {isDirectMuted ? <VolumeX className="h-4 w-4 text-amber-400" /> : <Volume2 className="h-4 w-4 text-emerald-400" />}
+                <span>{isDirectMuted ? "Click to Unmute" : "Mute Audio"}</span>
+              </button>
+            </div>
           ) : (
-            <iframe
-              src={getEmbedUrl(streamUrl)}
-              title={title}
-              allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
-              allowFullScreen
-              className="w-full h-full border-0 absolute inset-0"
-            />
+            <div className="relative w-full h-full">
+              <iframe
+                src={embedUrl}
+                title={title}
+                allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
+                allowFullScreen
+                className="w-full h-full border-0 absolute inset-0 bg-black"
+              />
+            </div>
           )
         ) : (
           /* Empty / Waiting for Stream Broadcast State */
@@ -122,11 +162,11 @@ export function VideoPlayer({ streamUrl, streamType = "EMBED", title, teams, vie
             </div>
             <h3 className="text-lg font-bold text-white mb-1">Awaiting Match Stream</h3>
             <p className="text-xs text-gray-400 mb-4 leading-relaxed">
-              The host hasn&apos;t connected the live match feed yet. Sit tight or ask the host to provide the stream URL or iframe embed!
+              The host hasn&apos;t connected a live match feed yet. Sit tight or ask the host to provide the stream URL or iframe embed!
             </p>
             <div className="inline-flex items-center gap-2 rounded-lg bg-emerald-950/40 border border-emerald-800/40 px-3.5 py-1.5 text-xs text-emerald-300">
               <Tv className="h-4 w-4 text-emerald-400" />
-              <span>Supports HLS (.m3u8), MP4 feeds, or licensed provider iframe embeds</span>
+              <span>Supports YouTube, HLS (.m3u8), MP4 feeds, or licensed provider iframe embeds</span>
             </div>
           </div>
         )}
@@ -138,10 +178,20 @@ export function VideoPlayer({ streamUrl, streamType = "EMBED", title, teams, vie
           <span className="font-semibold text-gray-300">{title}</span>
         </div>
         <div className="flex items-center gap-3">
+          {parsedStreamUrl && (
+            <a
+              href={parsedStreamUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="hidden sm:flex items-center gap-1 text-[11px] text-gray-400 hover:text-emerald-400 transition-colors"
+            >
+              <span>Open Stream</span>
+              <ExternalLink className="h-3 w-3" />
+            </a>
+          )}
           <span className="text-[11px] text-gray-500">Peer-to-peer synced playback</span>
         </div>
       </div>
     </div>
   );
 }
-

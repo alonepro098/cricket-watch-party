@@ -56,6 +56,18 @@ export async function POST(req: NextRequest) {
       passwordHash = await hashPassword(password.trim());
     }
 
+    const rawUrl = streamUrl?.trim() || null;
+    let resolvedStreamType = streamType || "EMBED";
+    if (rawUrl) {
+      if (/(?:youtu\.be\/|youtube\.com\/)/i.test(rawUrl)) {
+        resolvedStreamType = "YOUTUBE";
+      } else if (rawUrl.toLowerCase().endsWith(".m3u8")) {
+        resolvedStreamType = "HLS";
+      } else if (rawUrl.toLowerCase().endsWith(".mp4") || rawUrl.toLowerCase().endsWith(".webm")) {
+        resolvedStreamType = "MP4";
+      }
+    }
+
     const hostId = userPayload?.userId && !userPayload.isGuest ? userPayload.userId : null;
 
     const room = await db.room.create({
@@ -66,8 +78,8 @@ export async function POST(req: NextRequest) {
         inviteCode,
         isLocked: false,
         passwordHash,
-        streamUrl: streamUrl?.trim() || null,
-        streamType: streamType || "EMBED",
+        streamUrl: rawUrl,
+        streamType: resolvedStreamType,
         allowVoice: true,
         allowCamera: true,
         hostId,
