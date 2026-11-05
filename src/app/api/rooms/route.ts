@@ -51,6 +51,8 @@ export async function POST(req: NextRequest) {
       inviteCode = `${inviteCode}-${Math.floor(100 + Math.random() * 900)}`;
     }
 
+    console.log("Generated inviteCode:", inviteCode);
+
     let passwordHash: string | null = null;
     if (password && password.trim()) {
       passwordHash = await hashPassword(password.trim());

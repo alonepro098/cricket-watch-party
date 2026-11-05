@@ -1,7 +1,8 @@
 "use client";
 
-import { useEffect, useState, useRef, useCallback } from "react";
+import React, { useEffect, useState, useRef, use, useCallback } from "react";
 import { useParams, useRouter } from "next/navigation";
+import Link from "next/link";
 import { Socket } from "socket.io-client";
 import { getSocket } from "@/lib/socket-client";
 import { useWebRTC } from "@/lib/useWebRTC";
@@ -27,12 +28,110 @@ import {
   MessageSquare,
   Wifi,
   X,
+  Home,
+  Plus,
+  RefreshCw,
+  SearchX,
 } from "lucide-react";
 
-export default function RoomPage() {
-  const params = useParams();
+interface PageProps {
+  params: Promise<{ code: string }> | { code: string };
+}
+
+// User-friendly Room Not Found Component
+function RoomNotFoundState({
+  code,
+  errorMessage,
+  onRetry,
+}: {
+  code: string;
+  errorMessage?: string | null;
+  onRetry?: () => void;
+}) {
   const router = useRouter();
-  const roomCode = ((params?.code as string) || "").toUpperCase();
+
+  return (
+    <div className="flex-1 flex flex-col items-center justify-center p-6 text-center max-w-lg mx-auto select-none">
+      <div className="relative flex h-20 w-20 items-center justify-center rounded-3xl bg-red-950/40 border border-red-800/80 shadow-2xl mb-6">
+        <span className="text-4xl">🏏</span>
+        <span className="absolute -top-1 -right-1 flex h-6 w-6 items-center justify-center rounded-full bg-red-600 text-white text-xs font-bold ring-4 ring-[#090d16]">
+          !
+        </span>
+      </div>
+
+      <div className="inline-flex items-center gap-2 rounded-full bg-red-950/60 border border-red-800/60 px-3.5 py-1 text-xs font-semibold text-red-300 mb-3">
+        <SearchX className="h-3.5 w-3.5" />
+        <span>Room Not Found</span>
+      </div>
+
+      <h2 className="text-2xl sm:text-3xl font-extrabold text-white mb-2 tracking-tight">
+        Match Room Unavailable
+      </h2>
+
+      <p className="text-xs sm:text-sm text-gray-400 mb-3 leading-relaxed">
+        {errorMessage || "We couldn't locate any active cricket watch party matching this invite code."}
+      </p>
+
+      {code && (
+        <div className="mb-6 rounded-xl bg-gray-900 border border-gray-800 px-4 py-2 inline-flex items-center gap-2">
+          <span className="text-xs text-gray-500">Searched Code:</span>
+          <span className="font-mono font-bold text-sm text-amber-400 uppercase tracking-wider">
+            {code}
+          </span>
+        </div>
+      )}
+
+      <div className="flex flex-col sm:flex-row items-center gap-3 w-full justify-center">
+        <Link
+          href="/"
+          className="w-full sm:w-auto inline-flex items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-emerald-600 to-green-600 px-5 py-3 text-xs font-bold text-white shadow-lg shadow-emerald-950/40 hover:from-emerald-500 hover:to-green-500 transition-all active:scale-95"
+        >
+          <Home className="h-4 w-4" />
+          <span>Return to Match Lobby</span>
+        </Link>
+
+        {onRetry && (
+          <button
+            onClick={onRetry}
+            className="w-full sm:w-auto inline-flex items-center justify-center gap-2 rounded-xl bg-gray-900 border border-gray-800 hover:border-gray-700 px-5 py-3 text-xs font-semibold text-gray-200 transition-colors"
+          >
+            <RefreshCw className="h-4 w-4 text-emerald-400" />
+            <span>Try Again</span>
+          </button>
+        )}
+      </div>
+
+      <p className="text-[11px] text-gray-500 mt-6">
+        Tip: Double check if the invite code was typed correctly or ask the party host for a fresh link.
+      </p>
+    </div>
+  );
+}
+
+export default function RoomPage({ params }: PageProps) {
+  const router = useRouter();
+  const routeParams = useParams();
+
+  // In Next.js 15, params is a Promise. Handle React.use(params) with fallback to useParams()
+  let codeFromParams = "";
+  if (params) {
+    if (typeof (params as any)?.then === "function") {
+      try {
+        const unwrapped = use(params as Promise<{ code: string }>);
+        codeFromParams = unwrapped?.code || "";
+      } catch {
+        codeFromParams = "";
+      }
+    } else {
+      codeFromParams = (params as { code: string })?.code || "";
+    }
+  }
+
+  const rawCode = codeFromParams || (routeParams?.code as string) || "";
+  const code = decodeURIComponent(rawCode).trim().toUpperCase();
+
+  // Diagnostics: Log URL code and room state
+  console.log("url code:", code);
 
   // Room state
   const [room, setRoom] = useState<RoomData | null>(null);
@@ -68,7 +167,6 @@ export default function RoomPage() {
   const [isCopied, setIsCopied] = useState(false);
   const [mobileChatOpen, setMobileChatOpen] = useState(false);
 
-  // Unique client ID for presence tracking across Vercel & WebSocket
   const clientIdRef = useRef<string>("client_" + Math.random().toString(36).substring(2, 9));
   const seenReactionsRef = useRef<Set<string>>(new Set());
 
@@ -90,46 +188,58 @@ export default function RoomPage() {
   } = useWebRTC(socket, room?.id || "", room?.allowCamera ?? true);
 
   // 1. Initial Room & User Fetch
-  useEffect(() => {
-    async function loadData() {
-      try {
-        const authRes = await fetch("/api/auth/me");
-        const authData = await authRes.json();
-        let user = authData.authenticated ? authData.user : null;
+  const loadData = useCallback(async () => {
+    if (!code) {
+      setRoomError("Room code is missing from URL.");
+      setLoading(false);
+      return;
+    }
 
-        const roomRes = await fetch(`/api/rooms/${roomCode}`);
-        const roomData = await roomRes.json();
+    setLoading(true);
+    setRoomError(null);
 
-        if (!roomRes.ok) {
-          setRoomError(roomData.error || "Room not found or has expired.");
-          setLoading(false);
-          return;
-        }
+    console.log("url code:", code);
 
-        if (roomData.room.hasPassword && !roomData.isHost) {
-          setPasswordRequired(true);
-        }
+    try {
+      const authRes = await fetch("/api/auth/me");
+      const authData = await authRes.json();
+      let user = authData.authenticated ? authData.user : null;
 
-        setRoom(roomData.room);
-        setIsHost(roomData.isHost);
-        if (roomData.messages) setMessages(roomData.messages);
+      const roomRes = await fetch(`/api/rooms/${encodeURIComponent(code)}`);
+      const roomData = await roomRes.json();
 
-        if (!user) {
-          setGuestPromptOpen(true);
-        } else {
-          setCurrentUser(user);
-        }
-      } catch (err) {
-        setRoomError("Unable to connect to the cricket room server.");
-      } finally {
+      console.log("room:", roomData?.room ? { id: roomData.room.id, title: roomData.room.title, code: roomData.room.inviteCode } : null);
+
+      if (!roomRes.ok || !roomData.room) {
+        setRoomError(roomData.error || `Room "${code}" not found or has expired.`);
         setLoading(false);
+        return;
       }
-    }
 
-    if (roomCode) {
-      loadData();
+      if (roomData.room.hasPassword && !roomData.isHost) {
+        setPasswordRequired(true);
+      }
+
+      setRoom(roomData.room);
+      setIsHost(roomData.isHost);
+      if (roomData.messages) setMessages(roomData.messages);
+
+      if (!user) {
+        setGuestPromptOpen(true);
+      } else {
+        setCurrentUser(user);
+      }
+    } catch (err) {
+      console.error("Failed to load room details:", err);
+      setRoomError("Unable to reach the room server. Please check your connection.");
+    } finally {
+      setLoading(false);
     }
-  }, [roomCode]);
+  }, [code]);
+
+  useEffect(() => {
+    loadData();
+  }, [loadData]);
 
   // 2. Initialize Socket connection
   useEffect(() => {
@@ -233,12 +343,11 @@ export default function RoomPage() {
     };
   }, [room, currentUser, passwordRequired, isHost, isCameraActive, toggleCamera, router]);
 
-  // 3. Fallback Cloud Polling (ensures 100% functionality on Vercel)
+  // 3. Fallback Cloud Polling (Vercel Serverless Sync)
   useEffect(() => {
-    if (!room || !currentUser || passwordRequired) return;
+    if (!room || !currentUser || passwordRequired || !code) return;
 
-    // Send initial presence heartbeat
-    fetch(`/api/rooms/${roomCode}/presence`, {
+    fetch(`/api/rooms/${encodeURIComponent(code)}/presence`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -252,8 +361,7 @@ export default function RoomPage() {
 
     const pollInterval = setInterval(async () => {
       try {
-        // Heartbeat & presence fetch
-        await fetch(`/api/rooms/${roomCode}/presence`, {
+        await fetch(`/api/rooms/${encodeURIComponent(code)}/presence`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
@@ -265,7 +373,7 @@ export default function RoomPage() {
           }),
         });
 
-        const pRes = await fetch(`/api/rooms/${roomCode}/presence`);
+        const pRes = await fetch(`/api/rooms/${encodeURIComponent(code)}/presence`);
         if (pRes.ok) {
           const pData = await pRes.json();
           if (pData.viewerCount) setViewerCount(pData.viewerCount);
@@ -298,9 +406,8 @@ export default function RoomPage() {
           }
         }
 
-        // Fetch new messages if on Vercel
         if (!isConnected) {
-          const msgsRes = await fetch(`/api/rooms/${roomCode}/messages`);
+          const msgsRes = await fetch(`/api/rooms/${encodeURIComponent(code)}/messages`);
           if (msgsRes.ok) {
             const data = await msgsRes.json();
             if (data.messages && Array.isArray(data.messages)) {
@@ -324,7 +431,7 @@ export default function RoomPage() {
     }, 2000);
 
     return () => clearInterval(pollInterval);
-  }, [room, currentUser, passwordRequired, roomCode, isConnected, isHost, isVoiceActive, isMicMuted, isCameraActive, participants.length]);
+  }, [room, currentUser, passwordRequired, code, isConnected, isHost, isVoiceActive, isMicMuted, isCameraActive, participants.length]);
 
   // Handle Guest Nickname Submission
   const handleGuestSubmit = async (e: React.FormEvent) => {
@@ -352,7 +459,7 @@ export default function RoomPage() {
     e.preventDefault();
     setPasswordError("");
     try {
-      const res = await fetch(`/api/rooms/${roomCode}`, {
+      const res = await fetch(`/api/rooms/${encodeURIComponent(code)}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ password: roomPasswordInput }),
@@ -395,7 +502,7 @@ export default function RoomPage() {
     }
 
     try {
-      await fetch(`/api/rooms/${roomCode}/messages`, {
+      await fetch(`/api/rooms/${encodeURIComponent(code)}/messages`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -434,7 +541,7 @@ export default function RoomPage() {
       });
     }
 
-    fetch(`/api/rooms/${roomCode}/presence`, {
+    fetch(`/api/rooms/${encodeURIComponent(code)}/presence`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -533,35 +640,24 @@ export default function RoomPage() {
   // Loading State
   if (loading) {
     return (
-      <div className="flex-1 flex flex-col items-center justify-center p-6 text-center">
+      <div className="flex-1 flex flex-col items-center justify-center p-6 text-center select-none">
         <div className="relative flex h-16 w-16 items-center justify-center rounded-2xl bg-emerald-950 border border-emerald-800 shadow-xl mb-4">
           <span className="text-3xl animate-bounce">🏏</span>
         </div>
         <h2 className="text-lg font-bold text-white mb-1">Entering Cricket Stadium...</h2>
-        <p className="text-xs text-gray-400">Syncing live match stream and voice room</p>
+        <p className="text-xs text-gray-400">Looking up match room {code || ""}</p>
       </div>
     );
   }
 
-  // Error State: Room not found or locked
+  // Error State: Room not found or locked (User-Friendly Component)
   if (roomError || !room) {
     return (
-      <div className="flex-1 flex flex-col items-center justify-center p-6 text-center max-w-md mx-auto">
-        <div className="flex h-16 w-16 items-center justify-center rounded-2xl bg-red-950/60 border border-red-800 text-3xl mb-4 shadow-xl">
-          ⚠️
-        </div>
-        <h2 className="text-xl font-bold text-white mb-2">Watch Party Unavailable</h2>
-        <p className="text-xs text-gray-400 mb-6 leading-relaxed">
-          {roomError || "This match room does not exist, has already concluded, or the invite link has expired."}
-        </p>
-        <button
-          onClick={() => router.push("/")}
-          className="inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-emerald-600 to-green-600 px-5 py-2.5 text-xs font-bold text-white shadow-lg hover:from-emerald-500 hover:to-green-500 transition-all"
-        >
-          <DoorOpen className="h-4 w-4" />
-          <span>Return to Watch Parties</span>
-        </button>
-      </div>
+      <RoomNotFoundState
+        code={code}
+        errorMessage={roomError}
+        onRetry={loadData}
+      />
     );
   }
 

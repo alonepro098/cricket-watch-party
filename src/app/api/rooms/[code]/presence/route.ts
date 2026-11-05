@@ -20,13 +20,18 @@ interface StoredReaction {
   timestamp: number;
 }
 
-// Global in-memory presence tracking for serverless / edge instances
 const roomViewersMap = new Map<string, Map<string, ActiveViewer>>();
 const roomReactionsMap = new Map<string, StoredReaction[]>();
 
-export async function GET(req: NextRequest, { params }: { params: { code: string } }) {
+export async function GET(
+  req: NextRequest,
+  context: { params: Promise<{ code: string }> | { code: string } }
+) {
   try {
-    const inviteCode = params.code.toUpperCase();
+    const resolvedParams = await Promise.resolve(context.params);
+    const rawCode = resolvedParams?.code || "";
+    const inviteCode = decodeURIComponent(rawCode).trim().toUpperCase();
+
     const room = await db.room.findUnique({ where: { inviteCode } });
     if (!room) {
       return NextResponse.json({ error: "Room not found" }, { status: 404 });
@@ -35,7 +40,6 @@ export async function GET(req: NextRequest, { params }: { params: { code: string
     const now = Date.now();
     const viewers = roomViewersMap.get(room.id) || new Map<string, ActiveViewer>();
 
-    // Clean inactive viewers (older than 18 seconds)
     viewers.forEach((viewer, clientId) => {
       if (now - viewer.lastSeen > 18000) {
         viewers.delete(clientId);
@@ -43,7 +47,6 @@ export async function GET(req: NextRequest, { params }: { params: { code: string
     });
     roomViewersMap.set(room.id, viewers);
 
-    // Get recent reactions (last 6 seconds)
     const reactions = (roomReactionsMap.get(room.id) || []).filter(
       (rx) => now - rx.timestamp < 6000
     );
@@ -73,9 +76,15 @@ export async function GET(req: NextRequest, { params }: { params: { code: string
   }
 }
 
-export async function POST(req: NextRequest, { params }: { params: { code: string } }) {
+export async function POST(
+  req: NextRequest,
+  context: { params: Promise<{ code: string }> | { code: string } }
+) {
   try {
-    const inviteCode = params.code.toUpperCase();
+    const resolvedParams = await Promise.resolve(context.params);
+    const rawCode = resolvedParams?.code || "";
+    const inviteCode = decodeURIComponent(rawCode).trim().toUpperCase();
+
     const room = await db.room.findUnique({ where: { inviteCode } });
     if (!room) {
       return NextResponse.json({ error: "Room not found" }, { status: 404 });
@@ -104,7 +113,6 @@ export async function POST(req: NextRequest, { params }: { params: { code: strin
       });
     }
 
-    // If sending an emoji reaction
     if (reactionEmoji) {
       if (!roomReactionsMap.has(room.id)) {
         roomReactionsMap.set(room.id, []);
@@ -119,7 +127,6 @@ export async function POST(req: NextRequest, { params }: { params: { code: strin
         timestamp: now,
       };
       reactions.push(newReaction);
-      // Keep only recent 30 reactions
       if (reactions.length > 30) {
         reactions.splice(0, reactions.length - 30);
       }

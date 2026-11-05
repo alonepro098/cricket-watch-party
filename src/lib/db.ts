@@ -1,7 +1,42 @@
 import { prisma } from "./prisma";
 import bcrypt from "bcryptjs";
 
-// In-memory fallback dataset in case PostgreSQL server is not started locally
+// Initial seed dataset in case database is empty or running in memory mode
+const initialRooms = [
+  {
+    id: "room-ind-aus-demo",
+    title: "India vs Australia - Border-Gavaskar Trophy Watch Party",
+    teams: "India vs Australia",
+    inviteCode: "IND-AUS-2025",
+    isLocked: false,
+    passwordHash: null as string | null,
+    streamUrl: "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4",
+    streamType: "MP4",
+    allowVoice: true,
+    allowCamera: true,
+    hostId: "admin-seed-id",
+    matchTime: new Date(Date.now() + 1000 * 60 * 30),
+    createdAt: new Date(),
+    updatedAt: new Date(),
+  },
+  {
+    id: "room-csk-mi-demo",
+    title: "CSK vs MI - IPL Mega Watch Room",
+    teams: "CSK vs MI",
+    inviteCode: "IPL-CSK-MI",
+    isLocked: false,
+    passwordHash: null as string | null,
+    streamUrl: "https://www.youtube.com/embed/jfKfPfyJRdk?autoplay=1&mute=1",
+    streamType: "YOUTUBE",
+    allowVoice: true,
+    allowCamera: true,
+    hostId: "admin-seed-id",
+    matchTime: new Date(Date.now() + 1000 * 60 * 180),
+    createdAt: new Date(),
+    updatedAt: new Date(),
+  },
+];
+
 const memoryData = {
   users: [
     {
@@ -15,40 +50,7 @@ const memoryData = {
       updatedAt: new Date(),
     },
   ],
-  rooms: [
-    {
-      id: "room-ind-aus-demo",
-      title: "India vs Australia - Border-Gavaskar Trophy Watch Party",
-      teams: "India vs Australia",
-      inviteCode: "IND-AUS-2025",
-      isLocked: false,
-      passwordHash: null as string | null,
-      streamUrl: "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4",
-      streamType: "MP4",
-      allowVoice: true,
-      allowCamera: true,
-      hostId: "admin-seed-id",
-      matchTime: new Date(Date.now() + 1000 * 60 * 30),
-      createdAt: new Date(),
-      updatedAt: new Date(),
-    },
-    {
-      id: "room-csk-mi-demo",
-      title: "CSK vs MI - IPL Mega Watch Room",
-      teams: "CSK vs MI",
-      inviteCode: "IPL-CSK-MI",
-      isLocked: false,
-      passwordHash: null as string | null,
-      streamUrl: "https://www.youtube.com/embed/jfKfPfyJRdk?autoplay=1&mute=1",
-      streamType: "YOUTUBE",
-      allowVoice: true,
-      allowCamera: true,
-      hostId: "admin-seed-id",
-      matchTime: new Date(Date.now() + 1000 * 60 * 180),
-      createdAt: new Date(),
-      updatedAt: new Date(),
-    },
-  ],
+  rooms: [...initialRooms],
   messages: [] as Array<{
     id: string;
     roomId: string;
@@ -142,18 +144,51 @@ export const db = {
 
   room: {
     async findUnique({ where }: { where: { inviteCode?: string; id?: string } }) {
+      const targetCode = where.inviteCode ? where.inviteCode.toUpperCase() : undefined;
+
       try {
         if (dbMode === "postgres") {
-          return await prisma.room.findUnique({
-            where: where as any,
+          let room = await prisma.room.findUnique({
+            where: (targetCode ? { inviteCode: targetCode } : where) as any,
             include: { host: { select: { id: true, name: true, email: true } } },
           });
+
+          // If room not in PostgreSQL yet, check if it matches initial demo rooms and auto-seed to DB
+          if (!room && targetCode) {
+            const demo = initialRooms.find((r) => r.inviteCode.toUpperCase() === targetCode);
+            if (demo) {
+              try {
+                room = await prisma.room.create({
+                  data: {
+                    title: demo.title,
+                    teams: demo.teams,
+                    inviteCode: demo.inviteCode,
+                    streamUrl: demo.streamUrl,
+                    streamType: demo.streamType,
+                    allowVoice: demo.allowVoice,
+                    allowCamera: demo.allowCamera,
+                    matchTime: demo.matchTime,
+                  },
+                  include: { host: { select: { id: true, name: true, email: true } } },
+                });
+                console.log("Auto-seeded room into PostgreSQL DB:", demo.inviteCode);
+              } catch {
+                return demo as any;
+              }
+            }
+          }
+
+          if (room) return room;
         }
-      } catch {
+      } catch (err) {
         dbMode = "memory";
       }
+
+      // Fallback search in memory
       const r = memoryData.rooms.find(
-        (room) => (where.inviteCode && room.inviteCode.toUpperCase() === where.inviteCode.toUpperCase()) || (where.id && room.id === where.id)
+        (room) =>
+          (targetCode && room.inviteCode.toUpperCase() === targetCode) ||
+          (where.id && room.id === where.id)
       );
       if (!r) return null;
       const host = memoryData.users.find((u) => u.id === r.hostId);
@@ -163,10 +198,36 @@ export const db = {
     async findMany() {
       try {
         if (dbMode === "postgres") {
-          return await prisma.room.findMany({
+          const rooms = await prisma.room.findMany({
             orderBy: { createdAt: "desc" },
             include: { host: { select: { id: true, name: true } } },
           });
+
+          // If PostgreSQL database has no rooms yet, seed initial rooms
+          if (rooms.length === 0) {
+            for (const demo of initialRooms) {
+              try {
+                await prisma.room.create({
+                  data: {
+                    title: demo.title,
+                    teams: demo.teams,
+                    inviteCode: demo.inviteCode,
+                    streamUrl: demo.streamUrl,
+                    streamType: demo.streamType,
+                    allowVoice: demo.allowVoice,
+                    allowCamera: demo.allowCamera,
+                    matchTime: demo.matchTime,
+                  },
+                });
+              } catch {}
+            }
+            return await prisma.room.findMany({
+              orderBy: { createdAt: "desc" },
+              include: { host: { select: { id: true, name: true } } },
+            });
+          }
+
+          return rooms;
         }
       } catch {
         dbMode = "memory";
@@ -307,4 +368,3 @@ export const db = {
     },
   },
 };
-

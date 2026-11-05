@@ -2,12 +2,26 @@ import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
 import { comparePassword, getUserFromRequest } from "@/lib/auth";
 
-export async function GET(req: NextRequest, { params }: { params: { code: string } }) {
+export async function GET(
+  req: NextRequest,
+  context: { params: Promise<{ code: string }> | { code: string } }
+) {
   try {
-    const inviteCode = params.code.toUpperCase();
+    const resolvedParams = await Promise.resolve(context.params);
+    const rawCode = resolvedParams?.code || "";
+    const inviteCode = decodeURIComponent(rawCode).trim().toUpperCase();
+
+    console.log("url code:", inviteCode);
+
+    if (!inviteCode) {
+      return NextResponse.json({ error: "Invite code is missing" }, { status: 400 });
+    }
+
     const room = await db.room.findUnique({
       where: { inviteCode },
     });
+
+    console.log("room:", room ? { id: room.id, inviteCode: room.inviteCode, title: room.title } : null);
 
     if (!room) {
       return NextResponse.json({ error: "Cricket Watch Party room not found" }, { status: 404 });
@@ -47,9 +61,15 @@ export async function GET(req: NextRequest, { params }: { params: { code: string
   }
 }
 
-export async function POST(req: NextRequest, { params }: { params: { code: string } }) {
+export async function POST(
+  req: NextRequest,
+  context: { params: Promise<{ code: string }> | { code: string } }
+) {
   try {
-    const inviteCode = params.code.toUpperCase();
+    const resolvedParams = await Promise.resolve(context.params);
+    const rawCode = resolvedParams?.code || "";
+    const inviteCode = decodeURIComponent(rawCode).trim().toUpperCase();
+
     const { password } = await req.json();
 
     const room = await db.room.findUnique({
@@ -78,4 +98,3 @@ export async function POST(req: NextRequest, { params }: { params: { code: strin
     return NextResponse.json({ error: "Password verification failed" }, { status: 500 });
   }
 }
-

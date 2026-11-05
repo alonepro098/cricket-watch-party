@@ -2,9 +2,15 @@ import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/lib/db";
 import { getUserFromRequest } from "@/lib/auth";
 
-export async function GET(req: NextRequest, { params }: { params: { code: string } }) {
+export async function GET(
+  req: NextRequest,
+  context: { params: Promise<{ code: string }> | { code: string } }
+) {
   try {
-    const inviteCode = params.code.toUpperCase();
+    const resolvedParams = await Promise.resolve(context.params);
+    const rawCode = resolvedParams?.code || "";
+    const inviteCode = decodeURIComponent(rawCode).trim().toUpperCase();
+
     const room = await db.room.findUnique({ where: { inviteCode } });
     if (!room) {
       return NextResponse.json({ error: "Room not found" }, { status: 404 });
@@ -39,9 +45,15 @@ export async function GET(req: NextRequest, { params }: { params: { code: string
   }
 }
 
-export async function POST(req: NextRequest, { params }: { params: { code: string } }) {
+export async function POST(
+  req: NextRequest,
+  context: { params: Promise<{ code: string }> | { code: string } }
+) {
   try {
-    const inviteCode = params.code.toUpperCase();
+    const resolvedParams = await Promise.resolve(context.params);
+    const rawCode = resolvedParams?.code || "";
+    const inviteCode = decodeURIComponent(rawCode).trim().toUpperCase();
+
     const room = await db.room.findUnique({ where: { inviteCode } });
     if (!room) {
       return NextResponse.json({ error: "Room not found" }, { status: 404 });
@@ -84,4 +96,3 @@ export async function POST(req: NextRequest, { params }: { params: { code: strin
     return NextResponse.json({ error: "Failed to post message" }, { status: 500 });
   }
 }
-
