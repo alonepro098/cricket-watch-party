@@ -2,7 +2,6 @@
 
 import React, { useEffect, useState, useRef, useCallback } from "react";
 import { useRouter } from "next/navigation";
-import Link from "next/link";
 import { Socket } from "socket.io-client";
 import { getSocket } from "@/lib/socket-client";
 import { useWebRTC } from "@/lib/useWebRTC";
@@ -23,13 +22,11 @@ import {
   Check,
   DoorOpen,
   Lock,
-  Unlock,
   AlertCircle,
   MessageSquare,
   Wifi,
+  WifiOff,
   X,
-  Home,
-  Plus,
 } from "lucide-react";
 
 interface RoomClientProps {
@@ -42,8 +39,6 @@ export default function RoomClient({ initialRoom, code, initialUser = null }: Ro
   const router = useRouter();
 
   const [room, setRoom] = useState<RoomData>(initialRoom);
-  const [loading, setLoading] = useState(false);
-  const [roomError, setRoomError] = useState<string | null>(null);
 
   // Auth / User state
   const [currentUser, setCurrentUser] = useState<{ id: string; name: string; role: string; isGuest?: boolean } | null>(
@@ -68,6 +63,7 @@ export default function RoomClient({ initialRoom, code, initialUser = null }: Ro
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [typingUsers, setTypingUsers] = useState<string[]>([]);
   const [floatingReactions, setFloatingReactions] = useState<FloatingReaction[]>([]);
+  const [rateLimitNotice, setRateLimitNotice] = useState<string | null>(null);
 
   // Modals & Panels
   const [isHostModalOpen, setIsHostModalOpen] = useState(false);
@@ -99,14 +95,14 @@ export default function RoomClient({ initialRoom, code, initialUser = null }: Ro
     try {
       const authRes = await fetch("/api/auth/me");
       const authData = await authRes.json();
-      let user = authData.authenticated ? authData.user : null;
+      const user = authData.authenticated ? authData.user : null;
 
       const roomRes = await fetch(`/api/rooms/${encodeURIComponent(code)}`);
       if (roomRes.ok) {
         const roomData = await roomRes.json();
         if (roomData.room) {
           setRoom(roomData.room);
-          setIsHost(roomData.isHost);
+          setIsHost(Boolean(roomData.isHost));
           if (roomData.messages) setMessages(roomData.messages);
           if (roomData.room.hasPassword && !roomData.isHost) {
             setPasswordRequired(true);
@@ -123,120 +119,143 @@ export default function RoomClient({ initialRoom, code, initialUser = null }: Ro
       }
     } catch (err) {
       console.warn("Client sync fallback:", err);
-      if (!currentUser) setGuestPromptOpen(true);
+      setGuestPromptOpen(true);
     }
-  }, [code, currentUser]);
+  }, [code]);
 
   useEffect(() => {
     loadUserAndRoom();
   }, [loadUserAndRoom]);
 
-  // Initialize Socket connection
+  // Initialize Socket connection (aligned event names with server.ts)
   useEffect(() => {
-    if (!room || !currentUser || passwordRequired) return;
+    if (!room?.id || !currentUser || passwordRequired) return;
 
-    let s: Socket | null = null;
-    try {
-      s = getSocket();
-      setSocket(s);
+    const s = getSocket();
+    setSocket(s);
+    if (!s.connected) {
+      s.connect();
+    }
 
-      s.on("connect", () => {
-        setIsConnected(true);
-        s?.emit("join_room", {
-          roomId: room.id,
-          user: currentUser,
-        });
+    const onConnect = () => {
+      setIsConnected(true);
+      s.emit("room:join", {
+        roomId: room.id,
+        userId: currentUser.isGuest ? undefined : currentUser.id,
+        name: currentUser.name,
+        isHost,
       });
+    };
 
-      s.on("disconnect", () => {
-        setIsConnected(false);
-      });
+    const onDisconnect = () => {
+      setIsConnected(false);
+    };
 
-      s.on("room_state", (data: any) => {
-        if (data.viewerCount !== undefined) setViewerCount(data.viewerCount);
-        if (data.participants) setParticipants(data.participants);
-        if (data.isHost !== undefined) setIsHost(data.isHost);
-        if (data.room) setRoom((prev) => ({ ...prev, ...data.room }));
-      });
+    const onPresenceUpdate = (data: { viewerCount?: number; participants?: any[] }) => {
+      if (data.viewerCount !== undefined) setViewerCount(data.viewerCount);
+      if (data.participants) setParticipants(data.participants);
+    };
 
-      s.on("chat_message", (msg: ChatMessage) => {
-        setMessages((prev) => [...prev, msg]);
-      });
+    const onChatMessage = (msg: ChatMessage) => {
+      setMessages((prev) => (prev.some((m) => m.id === msg.id) ? prev : [...prev, msg]));
+    };
 
-      s.on("reaction", (reaction: FloatingReaction) => {
-        setFloatingReactions((prev) => [...prev, reaction]);
-      });
+    const onReactionReceive = (reaction: FloatingReaction) => {
+      setFloatingReactions((prev) => [...prev, reaction]);
+    };
 
-      s.on("user_typing", ({ name }: { name: string }) => {
-        setTypingUsers((prev) => (prev.includes(name) ? prev : [...prev, name]));
-      });
+    const onChatTyping = ({ name, isTyping }: { name: string; isTyping: boolean }) => {
+      setTypingUsers((prev) =>
+        isTyping ? (prev.includes(name) ? prev : [...prev, name]) : prev.filter((u) => u !== name)
+      );
+    };
 
-      s.on("user_stop_typing", ({ name }: { name: string }) => {
-        setTypingUsers((prev) => prev.filter((u) => u !== name));
-      });
+    const onChatRateLimit = ({ message }: { message: string }) => {
+      setRateLimitNotice(message || "Slow down! You're sending messages too fast.");
+      setTimeout(() => setRateLimitNotice(null), 3000);
+    };
 
-      s.on("host_transferred", ({ newHostId }: { newHostId: string }) => {
-        if (currentUser.id === newHostId) {
-          setIsHost(true);
-        }
-      });
+    const onRoomStatusChange = ({ isLocked }: { isLocked: boolean }) => {
+      setRoom((prev) => ({ ...prev, isLocked }));
+    };
 
-      s.on("user_kicked", ({ userId }: { userId: string }) => {
-        if (currentUser.id === userId) {
-          alert("You have been removed from this room by the host.");
-          router.push("/");
-        }
-      });
+    const onCameraPermissionChange = ({ allowCamera }: { allowCamera: boolean }) => {
+      setRoom((prev) => ({ ...prev, allowCamera }));
+    };
 
-      s.on("room_locked", () => {
-        setRoom((prev) => ({ ...prev, isLocked: true }));
-      });
+    const onStreamChange = ({ streamUrl, streamType }: { streamUrl: string; streamType: string }) => {
+      setRoom((prev) => ({ ...prev, streamUrl, streamType }));
+    };
 
-      s.on("room_unlocked", () => {
-        setRoom((prev) => ({ ...prev, isLocked: false }));
-      });
+    const onHostTransferred = ({ newHostSocketId }: { newHostSocketId: string }) => {
+      setIsHost(s.id === newHostSocketId);
+    };
 
-      s.on("stream_updated", (streamData: { url: string; type: string }) => {
-        setRoom((prev) => ({
-          ...prev,
-          streamUrl: streamData.url,
-          streamType: streamData.type,
-        }));
-      });
+    const onHostKicked = ({ message }: { message?: string }) => {
+      alert(message || "You have been removed from this room by the host.");
+      leaveMedia();
+      router.push("/");
+    };
 
-      if (s.connected) {
-        setIsConnected(true);
-        s.emit("join_room", {
-          roomId: room.id,
-          user: currentUser,
-        });
-      }
-    } catch (err) {
-      console.warn("Socket initialization:", err);
+    const onHostError = ({ message }: { message?: string }) => {
+      if (message) alert(message);
+    };
+
+    const onMediaStatusChange = ({
+      socketId,
+      hasAudio,
+      hasVideo,
+    }: {
+      socketId: string;
+      hasAudio: boolean;
+      hasVideo: boolean;
+    }) => {
+      setParticipants((prev) =>
+        prev.map((p) => (p.socketId === socketId ? { ...p, hasAudio, hasVideo } : p))
+      );
+    };
+
+    s.on("connect", onConnect);
+    s.on("disconnect", onDisconnect);
+    s.on("presence:update", onPresenceUpdate);
+    s.on("chat:message", onChatMessage);
+    s.on("reaction:receive", onReactionReceive);
+    s.on("chat:typing", onChatTyping);
+    s.on("chat:rate_limit", onChatRateLimit);
+    s.on("room:status_change", onRoomStatusChange);
+    s.on("room:camera_permission_change", onCameraPermissionChange);
+    s.on("room:stream_change", onStreamChange);
+    s.on("host:transferred", onHostTransferred);
+    s.on("host:kicked", onHostKicked);
+    s.on("host:error", onHostError);
+    s.on("media:status_change", onMediaStatusChange);
+
+    if (s.connected) {
+      onConnect();
     }
 
     return () => {
-      if (s) {
-        s.emit("leave_room", { roomId: room.id });
-        s.off("connect");
-        s.off("disconnect");
-        s.off("room_state");
-        s.off("chat_message");
-        s.off("reaction");
-        s.off("user_typing");
-        s.off("user_stop_typing");
-        s.off("host_transferred");
-        s.off("user_kicked");
-        s.off("room_locked");
-        s.off("room_unlocked");
-        s.off("stream_updated");
-      }
+      s.emit("room:leave", { roomId: room.id });
+      s.off("connect", onConnect);
+      s.off("disconnect", onDisconnect);
+      s.off("presence:update", onPresenceUpdate);
+      s.off("chat:message", onChatMessage);
+      s.off("reaction:receive", onReactionReceive);
+      s.off("chat:typing", onChatTyping);
+      s.off("chat:rate_limit", onChatRateLimit);
+      s.off("room:status_change", onRoomStatusChange);
+      s.off("room:camera_permission_change", onCameraPermissionChange);
+      s.off("room:stream_change", onStreamChange);
+      s.off("host:transferred", onHostTransferred);
+      s.off("host:kicked", onHostKicked);
+      s.off("host:error", onHostError);
+      s.off("media:status_change", onMediaStatusChange);
     };
-  }, [room?.id, currentUser?.id, passwordRequired, router]);
+  }, [room?.id, currentUser?.id, currentUser?.name, currentUser?.isGuest, passwordRequired, isHost, router, leaveMedia]);
 
-  // Serverless Cloud Live Sync fallback (for Vercel serverless environment)
+  // Degraded HTTP-polling fallback ONLY when Socket.IO is disconnected (e.g. serverless without external socket server)
   useEffect(() => {
-    if (!room?.id || !currentUser || passwordRequired) return;
+    if (!room?.id || !currentUser || passwordRequired || isConnected) return;
 
     let isMounted = true;
     const clientName = currentUser.name || "Viewer";
@@ -306,7 +325,7 @@ export default function RoomClient({ initialRoom, code, initialUser = null }: Ro
         body: JSON.stringify({ clientId }),
       }).catch(() => {});
     };
-  }, [code, room?.id, currentUser?.name, isHost, isVoiceActive, isMicMuted, isCameraActive, passwordRequired]);
+  }, [code, room?.id, currentUser, isHost, isVoiceActive, isMicMuted, isCameraActive, passwordRequired, isConnected]);
 
   // Guest Registration
   const handleGuestSubmit = async (e: React.FormEvent) => {
@@ -352,67 +371,64 @@ export default function RoomClient({ initialRoom, code, initialUser = null }: Ro
     }
   };
 
-  // Chat send
+  // Chat send (Socket.IO primary, REST fallback if disconnected)
   const handleSendMessage = (text: string) => {
     if (!room || !currentUser) return;
+
+    if (socket && isConnected) {
+      // No optimistic insert: server persists & echoes chat:message to everyone including sender
+      socket.emit("chat:send", {
+        roomId: room.id,
+        content: text,
+        senderName: currentUser.name,
+        userId: currentUser.isGuest ? undefined : currentUser.id,
+      });
+      return;
+    }
+
     const messageId = "msg_" + Math.random().toString(36).substring(2, 9);
     const newMsg: ChatMessage = {
       id: messageId,
       roomId: room.id,
-      userId: currentUser.id,
+      userId: currentUser.isGuest ? undefined : currentUser.id,
       senderName: currentUser.name,
       content: text,
       createdAt: new Date().toISOString(),
       isHost,
     };
-
-    // Optimistic update
     setMessages((prev) => [...prev, newMsg]);
 
-    // Socket broadcast
-    if (socket && isConnected) {
-      socket.emit("send_message", {
-        roomId: room.id,
-        content: text,
-        user: currentUser,
-        isHost,
-      });
-    }
-
-    // Serverless Cloud broadcast
     fetch(`/api/rooms/${encodeURIComponent(code)}/messages`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        id: messageId,
         senderName: currentUser.name,
-        userId: currentUser.id,
         content: text,
-        isHost,
       }),
     }).catch(() => {});
   };
 
-  // Reactions
+  // Reactions (Socket.IO primary, REST fallback if disconnected)
   const handleSendReaction = (emoji: string) => {
     if (!room || !currentUser) return;
+
+    if (socket && isConnected) {
+      socket.emit("reaction:send", {
+        roomId: room.id,
+        emoji,
+        senderName: currentUser.name,
+      });
+      return;
+    }
+
     const reaction: FloatingReaction = {
       id: "react_" + Math.random().toString(36).substring(2, 9),
       emoji,
       senderName: currentUser.name,
       xPosition: Math.floor(Math.random() * 80) + 10,
     };
-
     setFloatingReactions((prev) => [...prev, reaction]);
     seenReactionsRef.current.add(reaction.id);
-
-    if (socket && isConnected) {
-      socket.emit("send_reaction", {
-        roomId: room.id,
-        emoji,
-        senderName: currentUser.name,
-      });
-    }
 
     fetch(`/api/rooms/${encodeURIComponent(code)}/messages`, {
       method: "PUT",
@@ -422,11 +438,12 @@ export default function RoomClient({ initialRoom, code, initialUser = null }: Ro
   };
 
   // Typing state
-  const handleTyping = (typing: boolean) => {
+  const handleTyping = (isTyping: boolean) => {
     if (!socket || !isConnected || !room || !currentUser) return;
-    socket.emit(typing ? "typing" : "stop_typing", {
+    socket.emit("chat:typing", {
       roomId: room.id,
       name: currentUser.name,
+      isTyping,
     });
   };
 
@@ -438,47 +455,26 @@ export default function RoomClient({ initialRoom, code, initialUser = null }: Ro
     setTimeout(() => setIsCopied(false), 2000);
   };
 
-  // Host Controls
-  const handleLockToggle = async () => {
-    if (!socket || !room) return;
-    const nextLocked = !room.isLocked;
-    setRoom((prev) => ({ ...prev, isLocked: nextLocked }));
-    socket.emit(nextLocked ? "lock_room" : "unlock_room", { roomId: room.id });
-  };
-
-  const handleCameraPermissionToggle = () => {
-    if (!socket || !room) return;
-    const nextVal = !room.allowCamera;
-    setRoom((prev) => ({ ...prev, allowCamera: nextVal }));
-    socket.emit("toggle_camera_permission", { roomId: room.id, allowCamera: nextVal });
-  };
-
-  const handleMuteAll = () => {
-    if (!socket || !room) return;
-    socket.emit("mute_all", { roomId: room.id });
-  };
-
-  const handleKickUser = (socketId: string) => {
-    if (!socket || !room) return;
-    socket.emit("kick_user", { roomId: room.id, targetSocketId: socketId });
-  };
-
-  const handleTransferHost = (socketId: string) => {
-    if (!socket || !room) return;
-    socket.emit("transfer_host", { roomId: room.id, targetSocketId: socketId });
-    setIsHost(false);
-  };
-
-  const handleChangeStream = (streamUrl: string, streamType: string) => {
-    if (!room) return;
-    setRoom((prev) => ({ ...prev, streamUrl, streamType }));
-    if (socket) {
-      socket.emit("update_stream", { roomId: room.id, streamUrl, streamType });
-    }
+  // Host Controls (wired to server.ts host:action event)
+  const hostAction = (
+    action:
+      | "lock_room"
+      | "mute_all"
+      | "toggle_camera_permission"
+      | "kick_user"
+      | "change_stream"
+      | "transfer_host",
+    extra: { targetSocketId?: string; value?: any } = {}
+  ) => {
+    if (!socket || !isConnected || !isHost || !room) return;
+    socket.emit("host:action", { action, roomId: room.id, ...extra });
   };
 
   // Leave room
   const handleLeave = () => {
+    if (socket && room?.id) {
+      socket.emit("room:leave", { roomId: room.id });
+    }
     leaveMedia();
     router.push("/");
   };
@@ -554,6 +550,19 @@ export default function RoomClient({ initialRoom, code, initialUser = null }: Ro
         </div>
 
         <div className="flex items-center gap-2">
+          {/* Connection Status Indicator */}
+          <div
+            className={`hidden md:inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[10px] font-semibold ${
+              isConnected
+                ? "bg-emerald-950/40 border-emerald-800/60 text-emerald-400"
+                : "bg-amber-950/40 border-amber-800/60 text-amber-300"
+            }`}
+            title={isConnected ? "Real-time Socket.IO connected" : "Connecting / HTTP fallback active"}
+          >
+            {isConnected ? <Wifi className="h-3 w-3" /> : <WifiOff className="h-3 w-3" />}
+            <span>{isConnected ? "Realtime" : "Reconnecting"}</span>
+          </div>
+
           {/* Invite Code Pill */}
           <button
             onClick={handleCopyLink}
@@ -594,6 +603,25 @@ export default function RoomClient({ initialRoom, code, initialUser = null }: Ro
         </div>
       </div>
 
+      {/* Media permission / Rate limit alert bar */}
+      {(mediaPermissionError || rateLimitNotice) && (
+        <div className="bg-amber-950/60 border-b border-amber-800/60 px-4 py-2 flex items-center justify-between text-xs text-amber-200 shrink-0">
+          <div className="flex items-center gap-2">
+            <AlertCircle className="h-4 w-4 text-amber-400 shrink-0" />
+            <span>{mediaPermissionError || rateLimitNotice}</span>
+          </div>
+          <button
+            onClick={() => {
+              clearPermissionError();
+              setRateLimitNotice(null);
+            }}
+            className="p-1 text-amber-300 hover:text-white"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
+
       {/* Main Party Area: Video + Participants vs Chat Sidebar */}
       <div className="flex flex-1 overflow-hidden relative">
         <div className="flex flex-col flex-1 overflow-hidden">
@@ -601,7 +629,6 @@ export default function RoomClient({ initialRoom, code, initialUser = null }: Ro
           <div className="flex-1 bg-black relative flex items-center justify-center overflow-hidden">
             <VideoPlayer
               streamUrl={room.streamUrl || "https://www.youtube.com/embed/gU74mNz64VU"}
-              videoId="gU74mNz64VU"
               streamType={room.streamType || "YOUTUBE"}
               title={room.title}
               teams={room.teams}
@@ -818,12 +845,14 @@ export default function RoomClient({ initialRoom, code, initialUser = null }: Ro
           streamType={room.streamType}
           participants={participants}
           currentSocketId={socket?.id || clientIdRef.current}
-          onLockToggle={handleLockToggle}
-          onCameraPermissionToggle={handleCameraPermissionToggle}
-          onMuteAll={handleMuteAll}
-          onKickUser={handleKickUser}
-          onTransferHost={handleTransferHost}
-          onChangeStream={handleChangeStream}
+          onLockToggle={(lock) => hostAction("lock_room", { value: lock })}
+          onCameraPermissionToggle={(allow) => hostAction("toggle_camera_permission", { value: allow })}
+          onMuteAll={() => hostAction("mute_all")}
+          onKickUser={(socketId) => hostAction("kick_user", { targetSocketId: socketId })}
+          onTransferHost={(socketId) => hostAction("transfer_host", { targetSocketId: socketId })}
+          onChangeStream={(url, type) =>
+            hostAction("change_stream", { value: { streamUrl: url, streamType: type } })
+          }
         />
       )}
     </div>

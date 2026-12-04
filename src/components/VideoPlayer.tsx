@@ -1,7 +1,8 @@
 "use client";
 
-import { useState, useRef, useMemo } from "react";
-import { Maximize2, Minimize2, Radio, Volume2, VolumeX, Tv, ExternalLink } from "lucide-react";
+import { useState, useRef, useMemo, useEffect } from "react";
+import Hls from "hls.js";
+import { Maximize2, Minimize2, Radio, Volume2, VolumeX, Tv, ExternalLink, AlertTriangle } from "lucide-react";
 
 interface VideoPlayerProps {
   streamUrl?: string | null;
@@ -24,6 +25,7 @@ export function VideoPlayer({
   const videoRef = useRef<HTMLVideoElement>(null);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [isDirectMuted, setIsDirectMuted] = useState(true);
+  const [streamError, setStreamError] = useState<string | null>(null);
 
   const toggleFullscreen = () => {
     if (!containerRef.current) return;
@@ -57,10 +59,8 @@ export function VideoPlayer({
 
   // Check if raw input is an 11-char YouTube ID (e.g. gU74mNz64VU)
   const isRawVideoId = useMemo(() => {
-    return (
-      (videoId && /^[a-zA-Z0-9_-]{11}$/.test(videoId.trim())) ||
-      (parsedStreamUrl && /^[a-zA-Z0-9_-]{11}$/.test(parsedStreamUrl.trim()))
-    );
+    if (parsedStreamUrl && /^[a-zA-Z0-9_-]{11}$/.test(parsedStreamUrl.trim())) return true;
+    return !parsedStreamUrl && Boolean(videoId && /^[a-zA-Z0-9_-]{11}$/.test(videoId.trim()));
   }, [videoId, parsedStreamUrl]);
 
   // Check if URL is YouTube
@@ -69,27 +69,33 @@ export function VideoPlayer({
     return /(?:youtu\.be\/|youtube\.com\/)/i.test(parsedStreamUrl);
   }, [isRawVideoId, parsedStreamUrl]);
 
+  const isHls = useMemo(() => {
+    if (isYouTube) return false;
+    const lower = parsedStreamUrl.toLowerCase();
+    return streamType === "HLS" || lower.endsWith(".m3u8");
+  }, [isYouTube, parsedStreamUrl, streamType]);
+
   // Check if URL is a direct media file (.mp4, .webm, .m3u8)
   const isDirectVideo = useMemo(() => {
     if (isYouTube) return false;
     const lower = parsedStreamUrl.toLowerCase();
     return (
+      isHls ||
       streamType === "MP4" ||
-      streamType === "HLS" ||
       lower.endsWith(".mp4") ||
       lower.endsWith(".webm") ||
-      lower.endsWith(".ogg") ||
-      lower.endsWith(".m3u8")
+      lower.endsWith(".ogg")
     );
-  }, [isYouTube, parsedStreamUrl, streamType]);
+  }, [isYouTube, isHls, parsedStreamUrl, streamType]);
 
-  // Extract clean YouTube embed URL
+  // Extract clean YouTube embed URL (prefer explicit parsedStreamUrl over fallback videoId)
   const embedUrl = useMemo(() => {
-    if (videoId && /^[a-zA-Z0-9_-]{11}$/.test(videoId.trim())) {
-      return `https://www.youtube.com/embed/${videoId.trim()}`;
+    if (!parsedStreamUrl) {
+      if (videoId && /^[a-zA-Z0-9_-]{11}$/.test(videoId.trim())) {
+        return `https://www.youtube.com/embed/${videoId.trim()}`;
+      }
+      return "";
     }
-
-    if (!parsedStreamUrl) return "";
 
     if (/^[a-zA-Z0-9_-]{11}$/.test(parsedStreamUrl.trim())) {
       return `https://www.youtube.com/embed/${parsedStreamUrl.trim()}`;
@@ -106,6 +112,40 @@ export function VideoPlayer({
 
     return parsedStreamUrl;
   }, [videoId, isYouTube, parsedStreamUrl]);
+
+  // Reset stream error whenever stream URL changes
+  useEffect(() => {
+    setStreamError(null);
+  }, [parsedStreamUrl, streamType]);
+
+  // Attach hls.js for .m3u8 streams in Chrome/Firefox/Edge (native in Safari)
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!video || !isHls || !parsedStreamUrl) return;
+
+    if (video.canPlayType("application/vnd.apple.mpegurl")) {
+      video.src = parsedStreamUrl;
+      return;
+    }
+
+    if (Hls.isSupported()) {
+      const hls = new Hls({ enableWorker: true });
+      hls.loadSource(parsedStreamUrl);
+      hls.attachMedia(video);
+      hls.on(Hls.Events.ERROR, (_event, data) => {
+        if (data.fatal) {
+          setStreamError(
+            "Unable to load HLS stream. Verify the .m3u8 URL supports HTTPS and CORS."
+          );
+        }
+      });
+      return () => {
+        hls.destroy();
+      };
+    } else {
+      setStreamError("Your browser does not support HLS video playback.");
+    }
+  }, [isHls, parsedStreamUrl]);
 
   return (
     <div
@@ -144,17 +184,30 @@ export function VideoPlayer({
 
       {/* Main Stream Area */}
       <div className="relative flex-1 w-full h-full flex items-center justify-center min-h-[340px] sm:min-h-[460px] bg-neutral-950">
-        {embedUrl || parsedStreamUrl ? (
+        {streamError ? (
+          <div className="flex flex-col items-center justify-center p-8 text-center max-w-md">
+            <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-red-950/60 border border-red-800/60 text-red-400 mb-3">
+              <AlertTriangle className="h-7 w-7" />
+            </div>
+            <h3 className="text-base font-bold text-white mb-1">Stream Playback Error</h3>
+            <p className="text-xs text-gray-400 leading-relaxed">{streamError}</p>
+          </div>
+        ) : embedUrl || parsedStreamUrl ? (
           isDirectVideo ? (
             <div className="relative w-full h-full flex items-center justify-center">
               <video
                 ref={videoRef}
-                src={parsedStreamUrl}
+                src={isHls ? undefined : parsedStreamUrl}
                 autoPlay
                 muted={isDirectMuted}
                 controls
                 playsInline
-                loop
+                loop={!isHls}
+                onError={() =>
+                  setStreamError(
+                    "Unable to play video stream. Check that the URL is reachable over HTTPS and allows cross-origin playback."
+                  )
+                }
                 className="w-full h-full object-contain bg-black"
               />
               <button

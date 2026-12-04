@@ -2,10 +2,17 @@ import jwt from "jsonwebtoken";
 import bcrypt from "bcryptjs";
 import { cookies } from "next/headers";
 import { NextRequest } from "next/server";
-import { SafeUser, UserRole } from "./types";
+import { UserRole } from "./types";
 
-const JWT_SECRET = process.env.JWT_SECRET || "cricket_watch_party_fallback_secret_key_2025";
-const TOKEN_NAME = "cwp_auth_token";
+export const TOKEN_NAME = "cwp_auth_token";
+
+function getJwtSecret(): string {
+  const secret = process.env.JWT_SECRET;
+  if (!secret) {
+    throw new Error("JWT_SECRET environment variable is required.");
+  }
+  return secret;
+}
 
 export interface TokenPayload {
   userId: string;
@@ -25,13 +32,13 @@ export async function comparePassword(password: string, hash: string): Promise<b
 }
 
 export function signToken(payload: TokenPayload): string {
-  return jwt.sign(payload, JWT_SECRET, { expiresIn: "7d" });
+  return jwt.sign(payload, getJwtSecret(), { expiresIn: "7d" });
 }
 
 export function verifyToken(token: string): TokenPayload | null {
   try {
-    return jwt.verify(token, JWT_SECRET) as TokenPayload;
-  } catch (error) {
+    return jwt.verify(token, getJwtSecret()) as TokenPayload;
+  } catch {
     return null;
   }
 }
@@ -62,6 +69,3 @@ export function createGuestSession(name: string): { token: string; user: TokenPa
   const token = signToken(user);
   return { token, user };
 }
-
-export { TOKEN_NAME };
-

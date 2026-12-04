@@ -4,7 +4,9 @@ let socket: Socket | null = null;
 
 export const getSocket = (): Socket => {
   if (!socket) {
-    const socketUrl = process.env.NEXT_PUBLIC_SOCKET_URL || (typeof window !== "undefined" ? window.location.origin : "");
+    const socketUrl =
+      process.env.NEXT_PUBLIC_SOCKET_URL ||
+      (typeof window !== "undefined" ? window.location.origin : "");
 
     socket = io(socketUrl, {
       autoConnect: false,
@@ -12,6 +14,7 @@ export const getSocket = (): Socket => {
       reconnectionAttempts: 8,
       reconnectionDelay: 1000,
       transports: ["websocket", "polling"],
+      withCredentials: true,
       timeout: 10000,
     });
   }

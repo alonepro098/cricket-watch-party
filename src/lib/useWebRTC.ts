@@ -360,6 +360,10 @@ export function useWebRTC(socket: Socket | null, roomId: string, isAllowedCamera
         if (audio) {
           audio.enabled = false;
           setIsMicMuted(true);
+          socket.emit("media:status", {
+            hasAudio: false,
+            hasVideo: localStream.getVideoTracks().some((t) => t.enabled),
+          });
         }
       }
     };

@@ -6,7 +6,7 @@ import { getRedis } from "./src/lib/redis";
 import { db } from "./src/lib/db";
 
 const dev = process.env.NODE_ENV !== "production";
-const hostname = "localhost";
+const hostname = dev ? "localhost" : "0.0.0.0";
 const port = parseInt(process.env.PORT || "3000", 10);
 
 const app = next({ dev, hostname, port });
@@ -50,9 +50,11 @@ app.prepare().then(() => {
 
   const io = new SocketIOServer(httpServer, {
     cors: {
-      origin: "*",
+      origin: process.env.CLIENT_ORIGIN ? process.env.CLIENT_ORIGIN.split(",").map((s) => s.trim()) : "*",
       methods: ["GET", "POST"],
+      credentials: true,
     },
+    transports: ["websocket", "polling"],
     pingInterval: 10000,
     pingTimeout: 5000,
   });
@@ -208,101 +210,106 @@ app.prepare().then(() => {
 
       const { action, roomId, targetSocketId, value } = data;
 
-      switch (action) {
-        case "lock_room": {
-          await db.room.update({
-            where: { id: roomId },
-            data: { isLocked: !!value },
-          });
-          io.to(roomId).emit("room:status_change", { isLocked: !!value });
-          break;
-        }
-
-        case "mute_all": {
-          // Tell all clients except host to mute their audio
-          socket.to(roomId).emit("host:force_mute");
-          break;
-        }
-
-        case "toggle_camera_permission": {
-          await db.room.update({
-            where: { id: roomId },
-            data: { allowCamera: !!value },
-          });
-          io.to(roomId).emit("room:camera_permission_change", { allowCamera: !!value });
-          break;
-        }
-
-        case "kick_user": {
-          if (targetSocketId) {
-            io.to(targetSocketId).emit("host:kicked", { message: "You have been removed from this room by the host." });
-            const targetSocket = io.sockets.sockets.get(targetSocketId);
-            if (targetSocket) {
-              targetSocket.leave(roomId);
-            }
-            const roomMap = roomSessions.get(roomId);
-            if (roomMap) {
-              roomMap.delete(targetSocketId);
-              const participants = Array.from(roomMap.values());
-              io.to(roomId).emit("presence:update", {
-                viewerCount: participants.length,
-                participants,
-              });
-              io.to(roomId).emit("webrtc:peer_left", { socketId: targetSocketId });
-            }
-          }
-          break;
-        }
-
-        case "change_stream": {
-          if (value?.streamUrl) {
+      try {
+        switch (action) {
+          case "lock_room": {
             await db.room.update({
               where: { id: roomId },
-              data: {
+              data: { isLocked: !!value },
+            });
+            io.to(roomId).emit("room:status_change", { isLocked: !!value });
+            break;
+          }
+
+          case "mute_all": {
+            // Tell all clients except host to mute their audio
+            socket.to(roomId).emit("host:force_mute");
+            break;
+          }
+
+          case "toggle_camera_permission": {
+            await db.room.update({
+              where: { id: roomId },
+              data: { allowCamera: !!value },
+            });
+            io.to(roomId).emit("room:camera_permission_change", { allowCamera: !!value });
+            break;
+          }
+
+          case "kick_user": {
+            if (targetSocketId) {
+              io.to(targetSocketId).emit("host:kicked", { message: "You have been removed from this room by the host." });
+              const targetSocket = io.sockets.sockets.get(targetSocketId);
+              if (targetSocket) {
+                targetSocket.leave(roomId);
+              }
+              const roomMap = roomSessions.get(roomId);
+              if (roomMap) {
+                roomMap.delete(targetSocketId);
+                const participants = Array.from(roomMap.values());
+                io.to(roomId).emit("presence:update", {
+                  viewerCount: participants.length,
+                  participants,
+                });
+                io.to(roomId).emit("webrtc:peer_left", { socketId: targetSocketId });
+              }
+            }
+            break;
+          }
+
+          case "change_stream": {
+            if (value?.streamUrl) {
+              await db.room.update({
+                where: { id: roomId },
+                data: {
+                  streamUrl: value.streamUrl,
+                  streamType: value.streamType || "EMBED",
+                },
+              });
+              io.to(roomId).emit("room:stream_change", {
                 streamUrl: value.streamUrl,
                 streamType: value.streamType || "EMBED",
-              },
-            });
-            io.to(roomId).emit("room:stream_change", {
-              streamUrl: value.streamUrl,
-              streamType: value.streamType || "EMBED",
-            });
-          }
-          break;
-        }
-
-        case "transfer_host": {
-          if (targetSocketId) {
-            const roomMap = roomSessions.get(roomId);
-            if (roomMap && roomMap.has(targetSocketId)) {
-              currentUserSession.isHost = false;
-              const newHostSession = roomMap.get(targetSocketId)!;
-              newHostSession.isHost = true;
-
-              io.to(roomId).emit("host:transferred", {
-                newHostSocketId: targetSocketId,
-                newHostName: newHostSession.name,
-              });
-
-              // Refresh participants list
-              io.to(roomId).emit("presence:update", {
-                viewerCount: roomMap.size,
-                participants: Array.from(roomMap.values()),
               });
             }
+            break;
           }
-          break;
+
+          case "transfer_host": {
+            if (targetSocketId) {
+              const roomMap = roomSessions.get(roomId);
+              if (roomMap && roomMap.has(targetSocketId)) {
+                currentUserSession.isHost = false;
+                const newHostSession = roomMap.get(targetSocketId)!;
+                newHostSession.isHost = true;
+
+                io.to(roomId).emit("host:transferred", {
+                  newHostSocketId: targetSocketId,
+                  newHostName: newHostSession.name,
+                });
+
+                // Refresh participants list
+                io.to(roomId).emit("presence:update", {
+                  viewerCount: roomMap.size,
+                  participants: Array.from(roomMap.values()),
+                });
+              }
+            }
+            break;
+          }
         }
+      } catch (err) {
+        console.error(`Host action ${action} failed:`, err);
+        socket.emit("host:error", { message: "Host action failed on server." });
       }
     });
 
-    // --- DISCONNECT / CLEANUP ---
-    socket.on("disconnect", async () => {
+    const cleanupParticipant = async () => {
       messageRateLimitMap.delete(socket.id);
 
       if (currentRoomId && roomSessions.has(currentRoomId)) {
         const roomMap = roomSessions.get(currentRoomId)!;
         roomMap.delete(socket.id);
+        socket.leave(currentRoomId);
 
         try {
           const redis = getRedis();
@@ -322,8 +329,16 @@ app.prepare().then(() => {
         if (roomMap.size === 0) {
           roomSessions.delete(currentRoomId);
         }
+        currentRoomId = null;
+        currentUserSession = null;
       }
-    });
+    };
+
+    // --- EXPLICIT ROOM LEAVE ---
+    socket.on("room:leave", cleanupParticipant);
+
+    // --- DISCONNECT / CLEANUP ---
+    socket.on("disconnect", cleanupParticipant);
   });
 
   httpServer.listen(port, () => {

@@ -26,7 +26,7 @@ const initialRooms = [
     inviteCode: "IPL-CSK-MI",
     isLocked: false,
     passwordHash: null as string | null,
-    streamUrl: "https://www.youtube.com/embed/jfKfPfyJRdk?autoplay=1&mute=1",
+    streamUrl: "https://www.youtube.com/embed/gU74mNz64VU",
     streamType: "YOUTUBE",
     allowVoice: true,
     allowCamera: true,
@@ -37,19 +37,33 @@ const initialRooms = [
   },
 ];
 
+const memoryAdminEmail = process.env.ADMIN_DEFAULT_EMAIL || "admin@cricketparty.local";
+const memoryAdminPassword = process.env.ADMIN_DEFAULT_PASSWORD;
+
 const memoryData = {
-  users: [
-    {
-      id: "admin-seed-id",
-      email: "admin@cricketparty.local",
-      name: "Cricket Admin",
-      passwordHash: bcrypt.hashSync("admin_cricket_secure_2025!", 10),
-      role: "ADMIN" as const,
-      isBanned: false,
-      createdAt: new Date(),
-      updatedAt: new Date(),
-    },
-  ],
+  users: memoryAdminPassword
+    ? [
+        {
+          id: "admin-seed-id",
+          email: memoryAdminEmail,
+          name: "Cricket Admin",
+          passwordHash: bcrypt.hashSync(memoryAdminPassword, 10),
+          role: "ADMIN" as const,
+          isBanned: false,
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        },
+      ]
+    : ([] as Array<{
+        id: string;
+        email: string | null;
+        name: string;
+        passwordHash: string | null;
+        role: "ADMIN" | "HOST" | "VIEWER";
+        isBanned: boolean;
+        createdAt: Date;
+        updatedAt: Date;
+      }>),
   rooms: [...initialRooms],
   messages: [] as Array<{
     id: string;
@@ -59,10 +73,17 @@ const memoryData = {
     content: string;
     createdAt: Date;
   }>,
-  settings: new Map<string, string>([["CRICKET_API_KEY", "cwp_live_sports_api_key_v1_demo"]]),
+  settings: new Map<string, string>(
+    process.env.CRICKET_MATCH_API_KEY ? [["CRICKET_API_KEY", process.env.CRICKET_MATCH_API_KEY]] : []
+  ),
 };
 
 let dbMode: "postgres" | "memory" = "postgres";
+
+function handleDbError(operation: string, err: unknown) {
+  console.error(`[db] Postgres unavailable during ${operation}, using memory mode:`, err);
+  dbMode = "memory";
+}
 
 export const db = {
   async checkConnection(): Promise<boolean> {
@@ -70,8 +91,8 @@ export const db = {
       await prisma.$queryRaw`SELECT 1`;
       dbMode = "postgres";
       return true;
-    } catch {
-      dbMode = "memory";
+    } catch (err) {
+      handleDbError("checkConnection", err);
       return false;
     }
   },
@@ -82,8 +103,8 @@ export const db = {
         if (dbMode === "postgres") {
           return await prisma.user.findUnique({ where: where as any });
         }
-      } catch {
-        dbMode = "memory";
+      } catch (err) {
+        handleDbError("user.findUnique", err);
       }
       return (
         memoryData.users.find(
@@ -97,8 +118,8 @@ export const db = {
         if (dbMode === "postgres") {
           return await prisma.user.create({ data });
         }
-      } catch {
-        dbMode = "memory";
+      } catch (err) {
+        handleDbError("user.create", err);
       }
       const newUser = {
         id: "usr_" + Math.random().toString(36).substring(2, 9),
@@ -119,8 +140,8 @@ export const db = {
         if (dbMode === "postgres") {
           return await prisma.user.findMany({ orderBy: { createdAt: "desc" } });
         }
-      } catch {
-        dbMode = "memory";
+      } catch (err) {
+        handleDbError("user.findMany", err);
       }
       return [...memoryData.users].sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
     },
@@ -130,8 +151,8 @@ export const db = {
         if (dbMode === "postgres") {
           return await prisma.user.update({ where, data });
         }
-      } catch {
-        dbMode = "memory";
+      } catch (err) {
+        handleDbError("user.update", err);
       }
       const user = memoryData.users.find((u) => u.id === where.id);
       if (user) {
@@ -172,7 +193,8 @@ export const db = {
                   include: { host: { select: { id: true, name: true, email: true } } },
                 });
                 console.log("Auto-seeded room into PostgreSQL DB:", demo.inviteCode);
-              } catch {
+              } catch (seedErr) {
+                console.error("[db] Auto-seed room failed:", seedErr);
                 return demo as any;
               }
             }
@@ -181,8 +203,7 @@ export const db = {
           if (room) return room;
         }
       } catch (err) {
-        console.error("Prisma room.findUnique error, falling back to memory:", err);
-        dbMode = "memory";
+        handleDbError("room.findUnique", err);
       }
 
       // Fallback search in memory
@@ -220,7 +241,9 @@ export const db = {
                     matchTime: demo.matchTime,
                   },
                 });
-              } catch {}
+              } catch (seedErr) {
+                console.error("[db] Initial room seed failed:", seedErr);
+              }
             }
             return await prisma.room.findMany({
               orderBy: { createdAt: "desc" },
@@ -230,8 +253,8 @@ export const db = {
 
           return rooms;
         }
-      } catch {
-        dbMode = "memory";
+      } catch (err) {
+        handleDbError("room.findMany", err);
       }
       return memoryData.rooms.map((r) => {
         const host = memoryData.users.find((u) => u.id === r.hostId);
@@ -245,8 +268,7 @@ export const db = {
           return await prisma.room.create({ data });
         }
       } catch (err) {
-        console.error("Prisma room.create error, falling back to memory:", err);
-        dbMode = "memory";
+        handleDbError("room.create", err);
       }
       const newRoom = {
         id: "room_" + Math.random().toString(36).substring(2, 9),
@@ -273,8 +295,8 @@ export const db = {
         if (dbMode === "postgres") {
           return await prisma.room.update({ where, data });
         }
-      } catch {
-        dbMode = "memory";
+      } catch (err) {
+        handleDbError("room.update", err);
       }
       const room = memoryData.rooms.find((r) => r.id === where.id);
       if (room) {
@@ -289,8 +311,8 @@ export const db = {
         if (dbMode === "postgres") {
           return await prisma.room.delete({ where });
         }
-      } catch {
-        dbMode = "memory";
+      } catch (err) {
+        handleDbError("room.delete", err);
       }
       const idx = memoryData.rooms.findIndex((r) => r.id === where.id);
       if (idx !== -1) {
@@ -311,8 +333,8 @@ export const db = {
             take,
           });
         }
-      } catch {
-        dbMode = "memory";
+      } catch (err) {
+        handleDbError("message.findMany", err);
       }
       return memoryData.messages
         .filter((m) => m.roomId === where.roomId)
@@ -324,8 +346,8 @@ export const db = {
         if (dbMode === "postgres") {
           return await prisma.message.create({ data });
         }
-      } catch {
-        dbMode = "memory";
+      } catch (err) {
+        handleDbError("message.create", err);
       }
       const msg = {
         id: "msg_" + Math.random().toString(36).substring(2, 9),
@@ -347,8 +369,8 @@ export const db = {
           const s = await prisma.systemSetting.findUnique({ where: { key } });
           return s ? s.value : null;
         }
-      } catch {
-        dbMode = "memory";
+      } catch (err) {
+        handleDbError("setting.get", err);
       }
       return memoryData.settings.get(key) ?? null;
     },
@@ -363,8 +385,8 @@ export const db = {
           });
           return;
         }
-      } catch {
-        dbMode = "memory";
+      } catch (err) {
+        handleDbError("setting.set", err);
       }
       memoryData.settings.set(key, value);
     },
